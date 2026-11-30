@@ -1,0 +1,38 @@
+name: Make Video
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Unique id for this video (used as the release tag)
+        required: true
+      spec:
+        description: JSON video spec from n8n
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ffmpeg and fonts
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-liberation fonts-quicksand
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+      - name: Render video
+        env:
+          SPEC: ${{ inputs.spec }}
+          JOB_ID: ${{ inputs.job_id }}
+        run: python make_video.py
+      - name: Publish video as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_ID: ${{ inputs.job_id }}
+        run: gh release create "$JOB_ID" out/video.mp4 --title "$JOB_ID" --notes "Rendered by n8n YouTube automation"
