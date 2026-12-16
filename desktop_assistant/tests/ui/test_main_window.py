@@ -61,4 +61,14 @@ def test_main_window_monitoring_and_emergency_stop(
     assert "[LOCALDESK] Hello world!" in win.chat_panel.transcript.toPlainText()
     win.chat_panel.append_message("assistant", "Hello world!")
     assert win.chat_panel._active_stream_id is None
+
+    # Skydive-style capsule & watching border stay synced without blocking
+    assert win.capsule_btn.text() == "Capsule"
+    assert win.skydive_bar.brain_badge.text() == "LOCAL"
+    win.skydive_bar.append_stream_chunk("sk1", "Watching...")
+    assert "Watching..." in win.skydive_bar.caption.text()
+    win.skydive_bar.finalize_stream("Done.")
+    assert win.skydive_bar.caption.text() == "Done."
+    win.monitoring_btn.click()
+    assert win._watch_border.isVisible() is False
     win.close()

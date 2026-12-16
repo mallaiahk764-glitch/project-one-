@@ -11,11 +11,13 @@ from typing import Any
 from PIL import Image
 
 from localdesk.control.executor import ActionExecutor
+from localdesk.control.takeover import DoubleEscDetector, TakeoverGuard
 from localdesk.core.config import AppConfig, OllamaSettings, ensure_data_dirs
 from localdesk.core.contracts import AppStateSnapshot, HealthSnapshot, ProposedAction, TaskStatus
 from localdesk.core.events import EventBus
 from localdesk.core.health import collect_health
 from localdesk.core.state import AppState
+from localdesk.intelligence.cloud_provider import OpenAICompatibleCloudProvider
 from localdesk.intelligence.interpreter import CommandInterpreter, IntentKind
 from localdesk.intelligence.ollama_client import OllamaClient
 from localdesk.intelligence.planner import TaskPlanner
@@ -129,13 +131,19 @@ class Orchestrator:
         self.redactor = FrameRedactor(self.privacy)
         self.observer = ObservationManager(self.platform, self.state, self.redactor, self.ocr)
 
-        # Intelligence
+        # Intelligence (local Ollama default + optional OFF-by-default BYO cloud brain)
         self.ollama = ollama_client or OllamaClient(
             base_url=config.ollama.base_url,
             timeout_seconds=config.ollama.timeout_seconds,
             num_ctx=config.ollama.num_ctx,
             keep_alive=config.ollama.keep_alive,
             allow_cloud_models=config.ollama.allow_cloud_models,
+        )
+        self.cloud_provider = OpenAICompatibleCloudProvider(
+            enabled=config.cloud.enabled,
+            base_url=config.cloud.base_url,
+            model=config.cloud.model,
+            timeout_seconds=config.cloud.timeout_seconds,
         )
         self.router = ModelRouter(
             self.ollama,
@@ -146,6 +154,11 @@ class Orchestrator:
         self.interpreter = CommandInterpreter()
         self.planner = TaskPlanner(self.ollama, self.router)
 
+        # Skydive-style human takeover yield & Double-Esc stop detector
+        self.double_esc = DoubleEscDetector()
+        self.takeover = TakeoverGuard(on_yield=self._on_human_takeover)
+        self.stop_controller.register_abort_callback(self.takeover.end_task)
+
         # Control & Task Engine
         self.executor = ActionExecutor(
             self.platform,
@@ -153,6 +166,7 @@ class Orchestrator:
             self.approvals,
             self.stop_controller,
             on_highlight=self._emit_highlight,
+            on_agent_move=self.takeover.note_agent_move,
         )
         self._approval_cb = approval_callback
         self.task_engine = TaskEngine(
@@ -223,6 +237,24 @@ class Orchestrator:
 
     def set_approval_callback(self, callback: ApprovalCallback | None) -> None:
         self._approval_cb = callback
+
+    def brain_mode_label(self) -> tuple[str, bool]:
+        if self.cloud_provider.is_ready():
+            return f"CLOUD · {self.cloud_provider.model}", True
+        return "LOCAL", False
+
+    def handle_esc_press(self) -> bool:
+        """Record an Escape press; triggers Emergency Stop on double-tap within 1.0s."""
+        if self.double_esc.register_press():
+            self.emergency_stop("double_esc")
+            return True
+        return False
+
+    def _on_human_takeover(self, reason: str) -> None:
+        self.pause()
+        msg = f"Paused — yielded to you ({reason}). Click Resume when ready."
+        self.event_bus.publish("chat.reply", role="assistant", content=msg)
+        self.event_bus.publish("voice.status", message=msg, recording=False)
 
     def _emit_highlight(
         self, x: int, y: int, w: int, h: int, label: str = "", color: str = "#10b981"
@@ -393,7 +425,11 @@ class Orchestrator:
                 summary=answer,
             )
 
-        report = self.task_engine.run_task(clean)
+        self.takeover.begin_task()
+        try:
+            report = self.task_engine.run_task(clean)
+        finally:
+            self.takeover.end_task()
         self.message_repo.append("assistant", report.summary, task_id=report.task_id)
         self.working_memory.add_turn("assistant", report.summary)
         self.event_bus.publish(
@@ -548,6 +584,29 @@ class Orchestrator:
             {"role": "system", "content": QA_SYSTEM_PROMPT},
             {"role": "user", "content": f"Question: {question}\n\n{obs_text}"},
         ]
+        # Optional BYO Cloud Brain (OFF by default; receives ONLY redacted frames over HTTPS)
+        if self.cloud_provider.is_ready():
+            try:
+                cloud_imgs = [encode_frame_for_vlm(bundle.frame)] if use_vision else None
+                cloud_reply = self.cloud_provider.chat_stream(
+                    messages,
+                    on_chunk=(
+                        (
+                            lambda delta: self.event_bus.publish(
+                                "chat.stream_chunk", stream_id=stream_id, delta=delta
+                            )
+                        )
+                        if stream_id is not None
+                        else None
+                    ),
+                    images_b64=cloud_imgs,
+                    max_tokens=512,
+                    stop_check=self.stop_controller.check,
+                )
+                if cloud_reply.strip():
+                    return cloud_reply
+            except Exception as exc:
+                log.warning("Optional cloud brain failed; falling back to local Ollama: %s", exc)
         try:
             model = self.router.select(needs_vision=use_vision)
             images = [encode_frame_for_vlm(bundle.frame)] if use_vision else None
@@ -692,12 +751,49 @@ class Orchestrator:
             self.router.vision_model = self.config.ollama.vision_model
             self.ollama.num_ctx = self.config.ollama.num_ctx
 
+        cloud_audit: dict[str, Any] = {}
+        if any(k.startswith("cloud_") for k in updates):
+            new_enabled = bool(updates.get("cloud_enabled", self.cloud_provider.enabled))
+            new_url = str(updates.get("cloud_base_url", self.cloud_provider.base_url)).strip()
+            new_model = str(updates.get("cloud_model", self.cloud_provider.model)).strip()
+            session_key = (
+                str(updates["cloud_session_api_key"])
+                if "cloud_session_api_key" in updates
+                else None
+            )
+            self.cloud_provider.configure(
+                enabled=new_enabled,
+                base_url=new_url,
+                model=new_model,
+                session_api_key=session_key,
+            )
+            self.config = self.config.model_copy(
+                update={
+                    "cloud": self.config.cloud.model_copy(
+                        update={
+                            "enabled": self.cloud_provider.enabled,
+                            "base_url": self.cloud_provider.base_url,
+                            "model": self.cloud_provider.model,
+                        }
+                    )
+                }
+            )
+            # Never persist API keys into SQLite or audit logs!
+            cloud_audit = {
+                "enabled": self.cloud_provider.enabled,
+                "base_url": self.cloud_provider.base_url,
+                "model": self.cloud_provider.model,
+                "has_session_key": self.cloud_provider.has_api_key,
+            }
+
         self.audit.record(
             "settings.updated",
             actor="user",
-            payload={"app": app_updates, "ollama": ollama_updates},
+            payload={"app": app_updates, "ollama": ollama_updates, "cloud": cloud_audit},
         )
-        self.event_bus.publish("settings.updated", app=app_updates, ollama=ollama_updates)
+        self.event_bus.publish(
+            "settings.updated", app=app_updates, ollama=ollama_updates, cloud=cloud_audit
+        )
 
     def verify_audit_chain(self) -> tuple[bool, int, str | None]:
         return self.audit.verify()

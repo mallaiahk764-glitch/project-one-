@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, Signal
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QKeyEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -28,9 +28,10 @@ from localdesk.ui.widgets.approval_dialog import ApprovalDialog
 from localdesk.ui.widgets.chat_panel import ChatPanel
 from localdesk.ui.widgets.dashboard import DashboardPanel
 from localdesk.ui.widgets.history_panel import HistoryPanel
-from localdesk.ui.widgets.overlay import TargetHighlightOverlay
+from localdesk.ui.widgets.overlay import ScreenWatchBorder, TargetHighlightOverlay
 from localdesk.ui.widgets.screen_preview import ScreenPreviewPanel
 from localdesk.ui.widgets.settings_dialog import SettingsDialog
+from localdesk.ui.widgets.skydive_bar import SkydiveBar
 from localdesk.ui.widgets.task_panel import TaskProgressPanel
 
 THEME_PATH = Path(__file__).resolve().parent / "resources" / "theme.qss"
@@ -85,7 +86,17 @@ class MainWindow(QMainWindow):
         self.bridge.task_status.connect(self._on_task_status)
         self.bridge.voice_status.connect(self.chat_panel_voice_status)
         self._overlay = TargetHighlightOverlay()
+        self._watch_border = ScreenWatchBorder()
         self.bridge.highlight_rect.connect(self._overlay.flash_rect)
+        self.skydive_bar = SkydiveBar(
+            on_submit_command=self._submit_command_async,
+            on_toggle_voice=self._toggle_voice_async,
+            on_stop=lambda: self.orchestrator.emergency_stop("capsule_stop"),
+            on_open_dashboard=self._show_dashboard,
+            on_double_esc=self.orchestrator.handle_esc_press,
+        )
+        lbl, is_cloud = self.orchestrator.brain_mode_label()
+        self.skydive_bar.set_brain_mode(lbl, is_cloud=is_cloud)
 
         self._approval_broker = _ApprovalBroker(self)
         self.orchestrator.set_approval_callback(self._approval_broker.ask_blocking)
@@ -138,6 +149,11 @@ class MainWindow(QMainWindow):
         self.settings_btn = QPushButton("Settings")
         self.settings_btn.clicked.connect(self._open_settings)
         hbar.addWidget(self.settings_btn)
+
+        self.capsule_btn = QPushButton("Capsule")
+        self.capsule_btn.setToolTip("Show Skydive-style floating top-center bar")
+        self.capsule_btn.clicked.connect(self._toggle_capsule)
+        hbar.addWidget(self.capsule_btn)
 
         self.stop_btn = QPushButton("EMERGENCY STOP")
         self.stop_btn.setObjectName("stopBtn")
@@ -245,9 +261,28 @@ class MainWindow(QMainWindow):
         else:
             self.orchestrator.start_voice_recording()
 
+    def _show_dashboard(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _toggle_capsule(self) -> None:
+        if self.skydive_bar.isVisible():
+            self.skydive_bar.hide()
+        else:
+            self.skydive_bar.position_top_center()
+            self.skydive_bar.show()
+            self.skydive_bar.raise_()
+
     def chat_panel_voice_status(self, message: str, recording: bool) -> None:
         if hasattr(self, "chat_panel"):
             self.chat_panel.set_voice_status(message, recording)
+        if hasattr(self, "skydive_bar"):
+            self.skydive_bar.set_voice_state(message, recording)
+            if recording:
+                self.skydive_bar.position_top_center()
+                self.skydive_bar.show()
+                self.skydive_bar.raise_()
 
     def _resume_interrupted_async(self, entry: dict[str, Any]) -> None:
         worker = threading.Thread(
@@ -264,10 +299,13 @@ class MainWindow(QMainWindow):
 
     def _on_chat_reply(self, role: str, content: str) -> None:
         self.chat_panel.append_message(role, content)
+        if role != "user":
+            self.skydive_bar.finalize_stream(content)
         self.history.reload()
 
     def _on_chat_stream_chunk(self, stream_id: str, delta: str) -> None:
         self.chat_panel.append_stream_chunk(stream_id, delta)
+        self.skydive_bar.append_stream_chunk(stream_id, delta)
 
     def _on_task_step(self, payload: dict[str, Any]) -> None:
         self.tasks_panel.upsert_step(payload)
@@ -276,11 +314,17 @@ class MainWindow(QMainWindow):
         self.tasks_panel.update_status(payload)
 
     def _open_settings(self) -> None:
-        dialog = SettingsDialog(self.orchestrator.config, self)
+        dialog = SettingsDialog(
+            self.orchestrator.config,
+            cloud_has_key=self.orchestrator.cloud_provider.has_api_key,
+            parent=self,
+        )
         if dialog.exec() == SettingsDialog.DialogCode.Accepted:
             try:
                 self.orchestrator.update_settings(dialog.updates())
                 self._sync_preview_timer(self.orchestrator.state.monitoring_enabled)
+                lbl, is_cloud = self.orchestrator.brain_mode_label()
+                self.skydive_bar.set_brain_mode(lbl, is_cloud=is_cloud)
                 self._refresh_health()
                 self.history.reload()
             except ValueError as exc:
@@ -323,14 +367,27 @@ class MainWindow(QMainWindow):
 
         self.dashboard.apply_state(state)
         self.preview.set_monitoring_enabled(monitoring_on)
+        self._watch_border.sync_state(monitoring_on, paused=paused or stopped)
+        self.skydive_bar.set_state(
+            monitoring_on=monitoring_on, paused=paused, stopped=stopped
+        )
         self.tray.update_status(label)
 
     def _apply_health(self, health: dict[str, Any]) -> None:
         self.dashboard.apply_health(health)
 
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        from PySide6.QtCore import Qt
+
+        if event.key() == Qt.Key.Key_Escape and self.orchestrator.handle_esc_press():
+            return
+        super().keyPressEvent(event)
+
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         self._preview_timer.stop()
         self._overlay.close()
+        self._watch_border.close()
+        self.skydive_bar.close()
         self.orchestrator.mic_recorder.abort()
         self.orchestrator.set_approval_callback(None)
         self.bridge.close()

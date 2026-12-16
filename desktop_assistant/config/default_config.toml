@@ -37,3 +37,11 @@ language = "en"
 stt_model = "base.en"
 tts_engine = "kokoro"                # Fallback: "espeak-ng" / "sapi5"
 espeak_path = ""                     # Auto-detected from PATH if empty
+
+[cloud]
+# Optional BYO OpenAI-compatible vision/agent brain (OFF by default).
+# Supply your API key in Settings (session memory only) or via OPENAI_API_KEY env var.
+enabled = false
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+timeout_seconds = 45.0

@@ -104,11 +104,23 @@ class VoiceSettings(BaseModel):
     espeak_path: str = ""
 
 
+class CloudSettings(BaseModel):
+    """Optional BYO OpenAI-compatible cloud brain (OFF by default; NO API keys stored here)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    base_url: str = "https://api.openai.com/v1"
+    model: str = "gpt-4o-mini"
+    timeout_seconds: float = Field(default=45.0, gt=0, le=300.0)
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     app: AppSettings = Field(default_factory=AppSettings)
     ollama: OllamaSettings = Field(default_factory=OllamaSettings)
+    cloud: CloudSettings = Field(default_factory=CloudSettings)
     memory_budget: MemoryBudgetSettings = Field(default_factory=MemoryBudgetSettings)
     privacy: PrivacySettings = Field(default_factory=PrivacySettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)

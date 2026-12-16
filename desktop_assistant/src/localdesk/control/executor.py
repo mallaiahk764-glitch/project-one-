@@ -24,12 +24,14 @@ class ActionExecutor:
         approvals: ApprovalManager,
         emergency_stop: EmergencyStop,
         on_highlight: Callable[[int, int, int, int, str, str], None] | None = None,
+        on_agent_move: Callable[[int, int], None] | None = None,
     ) -> None:
         self._platform = platform
         self._state = state
         self._approvals = approvals
         self._stop = emergency_stop
         self._on_highlight = on_highlight
+        self._on_agent_move = on_agent_move
 
     def execute(self, action: ProposedAction, token: AuthToken, step_index: int = 0) -> StepResult:
         if self._stop.is_triggered:
@@ -180,7 +182,11 @@ class ActionExecutor:
                 y = int(params.get("y", 0))
                 btn = str(params.get("button", "left"))
                 if self._on_highlight is not None:
-                    self._on_highlight(x - 24, y - 24, 48, 48, f"{atype} ({btn})", "#10b981")
+                    self._on_highlight(
+                        x - 24, y - 24, 48, 48, f"{step_index + 1} · {atype} ({btn})", "#10b981"
+                    )
+                if self._on_agent_move is not None:
+                    self._on_agent_move(x, y)
                 self._platform.input.click(x, y, button=btn, double=(atype == "double_click"))
                 return StepResult(
                     step_index=step_index,
@@ -204,6 +210,8 @@ class ActionExecutor:
 
             if atype == "move_mouse":
                 x, y = int(params.get("x", 0)), int(params.get("y", 0))
+                if self._on_agent_move is not None:
+                    self._on_agent_move(x, y)
                 self._platform.input.move_mouse(x, y)
                 return StepResult(
                     step_index=step_index,
