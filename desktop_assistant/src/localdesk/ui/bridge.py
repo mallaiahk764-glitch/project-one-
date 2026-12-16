@@ -1,0 +1,64 @@
+"""Thread-safe EventBus -> Qt Signal bridge."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import QObject, Signal
+
+from localdesk.core.events import AppEvent, EventBus
+
+
+class EventBridge(QObject):
+    state_changed = Signal(dict)
+    health_updated = Signal(dict)
+    monitoring_changed = Signal(bool)
+    emergency_stop_triggered = Signal(str)
+    chat_reply = Signal(str, str)
+    task_step = Signal(dict)
+    task_status = Signal(dict)
+
+    def __init__(self, event_bus: EventBus, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._unsubs = [
+            event_bus.subscribe("state.changed", self._on_state),
+            event_bus.subscribe("health.updated", self._on_health),
+            event_bus.subscribe("monitoring.changed", self._on_monitoring),
+            event_bus.subscribe("emergency_stop.triggered", self._on_stop),
+            event_bus.subscribe("chat.reply", self._on_chat_reply),
+            event_bus.subscribe("task.step", self._on_task_step),
+            event_bus.subscribe("task.status", self._on_task_status),
+        ]
+
+    def _on_state(self, event: AppEvent) -> None:
+        state: Any = event.payload.get("state", {})
+        if isinstance(state, dict):
+            self.state_changed.emit(state)
+
+    def _on_health(self, event: AppEvent) -> None:
+        health: Any = event.payload.get("health", {})
+        if isinstance(health, dict):
+            self.health_updated.emit(health)
+
+    def _on_monitoring(self, event: AppEvent) -> None:
+        self.monitoring_changed.emit(bool(event.payload.get("enabled", False)))
+
+    def _on_stop(self, event: AppEvent) -> None:
+        self.emergency_stop_triggered.emit(str(event.payload.get("reason", "unknown")))
+
+    def _on_chat_reply(self, event: AppEvent) -> None:
+        self.chat_reply.emit(
+            str(event.payload.get("role", "assistant")),
+            str(event.payload.get("content", "")),
+        )
+
+    def _on_task_step(self, event: AppEvent) -> None:
+        self.task_step.emit(dict(event.payload))
+
+    def _on_task_status(self, event: AppEvent) -> None:
+        self.task_status.emit(dict(event.payload))
+
+    def close(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()

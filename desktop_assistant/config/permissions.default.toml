@@ -1,0 +1,97 @@
+# LocalDesk Assistant — Default Permission Policy
+# Precedence: BLOCK > ASK > AUTO
+# User overrides may tighten AUTO -> ASK/BLOCK, NEVER weaken hard BLOCK rules.
+
+[meta]
+schema_version = 1
+fail_closed = true
+approval_ttl_seconds = 60
+approval_click_guard_ms = 500
+
+[allowlisted_apps]
+names = [
+    "notepad",
+    "notepad.exe",
+    "calc",
+    "calc.exe",
+    "mspaint",
+    "mspaint.exe",
+    "explorer",
+    "explorer.exe",
+]
+
+[privacy_blocklist]
+window_title_substrings = [
+    "1Password",
+    "Bitwarden",
+    "KeePass",
+    "KeePassXC",
+    "LastPass",
+    "Dashlane",
+    "Windows Security",
+    "Credential Manager",
+]
+block_private_browser_windows = true
+
+[tiers]
+auto = [
+    "capture_screen",
+    "read_uia",
+    "run_ocr",
+    "scroll",
+    "move_mouse",
+    "wait",
+    "open_allowlisted_app",
+    "focus_window",
+    "window_manage",
+    "open_search_url",
+    "type_non_sensitive",
+]
+ask = [
+    "send_message",
+    "send_email",
+    "publish_content",
+    "make_purchase",
+    "submit_consequential_form",
+    "delete_or_overwrite_file",
+    "change_settings",
+    "install_software",
+    "open_unlisted_app",
+    "retry_non_idempotent",
+]
+block = [
+    "access_password_manager",
+    "read_password_field",
+    "read_credential_store",
+    "disable_security_tool",
+    "bypass_uac_or_mfa",
+    "hidden_monitoring",
+    "modify_registry_security",
+    "arbitrary_shell_exec",
+    "exfiltrate_local_file",
+    "modify_unrelated_project",
+]
+
+[sensitive_button_keywords]
+words = [
+    "send",
+    "submit",
+    "publish",
+    "post",
+    "pay",
+    "purchase",
+    "checkout",
+    "buy",
+    "confirm order",
+    "delete",
+    "remove",
+    "erase",
+    "format",
+    "reset",
+    "grant",
+    "authorize",
+    "sign out",
+    "disconnect",
+    "transfer",
+    "share",
+]

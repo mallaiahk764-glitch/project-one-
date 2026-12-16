@@ -1,0 +1,500 @@
+"""Central Orchestrator wiring Vision, Security, Control, AI, Voice, Tasks, Memory & DB."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from localdesk.control.executor import ActionExecutor
+from localdesk.core.config import AppConfig, OllamaSettings, ensure_data_dirs
+from localdesk.core.contracts import AppStateSnapshot, HealthSnapshot, ProposedAction, TaskStatus
+from localdesk.core.events import EventBus
+from localdesk.core.health import collect_health
+from localdesk.core.state import AppState
+from localdesk.intelligence.interpreter import CommandInterpreter, IntentKind
+from localdesk.intelligence.ollama_client import OllamaClient
+from localdesk.intelligence.planner import TaskPlanner
+from localdesk.intelligence.prompts import QA_SYSTEM_PROMPT
+from localdesk.intelligence.router import ModelRouter
+from localdesk.memory.checkpoint import RecoveryCheckpointer
+from localdesk.memory.history import HistoryService
+from localdesk.memory.preferences import PreferenceStore
+from localdesk.memory.working import WorkingMemory
+from localdesk.platform.factory import build_platform
+from localdesk.platform.interfaces import PlatformBundle
+from localdesk.security.approvals import ApprovalManager, ApprovalRequest
+from localdesk.security.audit import AuditLogger
+from localdesk.security.emergency import EmergencyStop
+from localdesk.security.policy import PermissionPolicy
+from localdesk.security.privacy import PrivacyGuard
+from localdesk.storage.database import Database
+from localdesk.storage.repositories import (
+    AuditRepo,
+    MessageRepo,
+    PreferenceRepo,
+    SettingsRepo,
+    TaskRepo,
+)
+from localdesk.tasks.engine import ApprovalCallback, TaskEngine, TaskReport
+from localdesk.vision.manager import ObservationBundle, ObservationManager
+from localdesk.vision.ocr import OCRPort, RapidOCREngine
+from localdesk.vision.redactor import FrameRedactor
+from localdesk.vision.vlm import encode_frame_for_vlm, format_untrusted_observation
+from localdesk.voice.audio_io import sounddevice_status
+from localdesk.voice.controller import VoiceController
+from localdesk.voice.stt import FasterWhisperSTT, STTPort
+from localdesk.voice.tts import EspeakNGFallbackTTS, KokoroTTS, TTSPort
+
+log = logging.getLogger(__name__)
+
+
+class Orchestrator:
+    """Owns all LocalDesk subsystem lifecycles and provides a clean facade to the UI."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        ocr_engine: OCRPort | None = None,
+        stt_engine: STTPort | None = None,
+        tts_engine: TTSPort | None = None,
+        ollama_client: OllamaClient | None = None,
+        approval_callback: ApprovalCallback | None = None,
+    ) -> None:
+        self.config = config
+        self.dirs = ensure_data_dirs(config.data_dir)
+        self.event_bus = EventBus()
+        self.state = AppState(
+            self.event_bus,
+            monitoring_enabled=config.app.monitoring_on_startup,
+        )
+        self.db = Database(self.dirs["data"] / "localdesk.db")
+        self.settings_repo = SettingsRepo(self.db)
+        self.task_repo = TaskRepo(self.db)
+        self.audit_repo = AuditRepo(self.db)
+        self.message_repo = MessageRepo(self.db)
+        self.preference_repo = PreferenceRepo(self.db)
+
+        self.audit = AuditLogger(self.audit_repo)
+        self.history = HistoryService(self.db, self.task_repo, self.message_repo)
+        self.preferences = PreferenceStore(self.preference_repo)
+        self.working_memory = WorkingMemory()
+        self.checkpointer = RecoveryCheckpointer(self.db)
+
+        self.platform: PlatformBundle = build_platform(config.app.platform_mode)
+
+        # Security
+        self.policy = PermissionPolicy.load_default(
+            user_override_path=config.data_dir / "permissions.toml"
+        )
+        self.privacy = PrivacyGuard(
+            window_title_substrings=self.policy.blocked_window_substrings,
+            block_private_browser_windows=self.policy.block_private_browser_windows,
+            mask_password_fields=config.privacy.mask_password_fields,
+            save_screenshots=config.privacy.save_screenshots,
+            retention_days=config.privacy.retention_days,
+        )
+        self.approvals = ApprovalManager(
+            self.db, default_ttl_seconds=self.policy.approval_ttl_seconds
+        )
+        self.stop_controller = EmergencyStop(self.state, self.event_bus)
+        self.stop_controller.register_abort_callback(self.platform.input.release_all_modifiers)
+        self.stop_controller.register_abort_callback(self.platform.audio.stop_playback)
+
+        # Vision
+        self.ocr: OCRPort = ocr_engine or RapidOCREngine()
+        self.redactor = FrameRedactor(self.privacy)
+        self.observer = ObservationManager(self.platform, self.state, self.redactor, self.ocr)
+
+        # Intelligence
+        self.ollama = ollama_client or OllamaClient(
+            base_url=config.ollama.base_url,
+            timeout_seconds=config.ollama.timeout_seconds,
+            num_ctx=config.ollama.num_ctx,
+            keep_alive=config.ollama.keep_alive,
+            allow_cloud_models=config.ollama.allow_cloud_models,
+        )
+        self.router = ModelRouter(
+            self.ollama,
+            text_model=config.ollama.active_model,
+            vision_model=config.ollama.vision_model,
+            max_loaded_models=config.ollama.max_loaded_models,
+        )
+        self.interpreter = CommandInterpreter()
+        self.planner = TaskPlanner(self.ollama, self.router)
+
+        # Control & Task Engine
+        self.executor = ActionExecutor(
+            self.platform, self.state, self.approvals, self.stop_controller
+        )
+        self._approval_cb = approval_callback
+        self.task_engine = TaskEngine(
+            db=self.db,
+            task_repo=self.task_repo,
+            state=self.state,
+            event_bus=self.event_bus,
+            platform=self.platform,
+            observer=self.observer,
+            policy=self.policy,
+            approvals=self.approvals,
+            emergency_stop=self.stop_controller,
+            executor=self.executor,
+            planner=self.planner,
+            audit=self.audit,
+            memory=self.working_memory,
+            checkpointer=self.checkpointer,
+            interpreter=self.interpreter,
+            approval_callback=self._dispatch_approval,
+            max_steps=config.memory_budget.max_task_steps,
+        )
+
+        # Voice (lazy-loaded; push-to-talk only)
+        chosen_stt: STTPort = stt_engine or FasterWhisperSTT(config.voice.stt_model)
+        if tts_engine is not None:
+            chosen_tts: TTSPort = tts_engine
+        elif config.voice.tts_engine == "espeak-ng":
+            chosen_tts = EspeakNGFallbackTTS(config.voice.espeak_path)
+        else:
+            chosen_tts = KokoroTTS()
+        self.voice = VoiceController(
+            chosen_stt,
+            chosen_tts,
+            on_stop=self.emergency_stop,
+            on_pause=self.pause,
+            on_resume=self.resume,
+        )
+        self.stop_controller.register_abort_callback(self.voice.stop_speaking)
+
+        self._started = False
+        self._last_health: HealthSnapshot | None = None
+
+    def set_approval_callback(self, callback: ApprovalCallback | None) -> None:
+        self._approval_cb = callback
+
+    def _dispatch_approval(self, req: ApprovalRequest) -> bool:
+        if self._approval_cb is None:
+            return False
+        return bool(self._approval_cb(req))
+
+    @property
+    def is_started(self) -> bool:
+        return self._started
+
+    @property
+    def last_health(self) -> HealthSnapshot | None:
+        return self._last_health
+
+    def start(self) -> HealthSnapshot:
+        if self._started:
+            return self.refresh_health()
+        self.db.initialize()
+
+        # Clear ephemeral tmp & expired screenshots on startup
+        self.privacy.wipe_directory(self.dirs["tmp"])
+        self.privacy.purge_expired_screenshots(self.dirs["cache"] / "screenshots")
+
+        saved_fps = self.settings_repo.get("app.preview_fps")
+        if isinstance(saved_fps, (int, float)) and 0.2 <= float(saved_fps) <= 5.0:
+            self.config = self.config.model_copy(
+                update={"app": self.config.app.model_copy(update={"preview_fps": float(saved_fps)})}
+            )
+        saved_model = self.settings_repo.get("ollama.active_model")
+        if isinstance(saved_model, str) and saved_model.strip():
+            try:
+                updated_ollama = self.config.ollama.model_copy(
+                    update={
+                        "active_model": saved_model.strip(),
+                        "vision_model": saved_model.strip(),
+                    }
+                )
+                validated = OllamaSettings.model_validate(updated_ollama.model_dump())
+                self.config = self.config.model_copy(update={"ollama": validated})
+                self.router.text_model = validated.active_model
+                self.router.vision_model = validated.vision_model
+            except ValueError:
+                log.warning("Ignored invalid persisted ollama.active_model=%r", saved_model)
+
+        saved_ctx = self.settings_repo.get("ollama.num_ctx")
+        if isinstance(saved_ctx, int) and 512 <= saved_ctx <= 32768:
+            self.config = self.config.model_copy(
+                update={"ollama": self.config.ollama.model_copy(update={"num_ctx": saved_ctx})}
+            )
+            self.ollama.num_ctx = saved_ctx
+
+        # Register global emergency stop hotkey (graceful on mock/conflict)
+        self.platform.hotkey.register(
+            self.config.app.emergency_stop_hotkey,
+            lambda: self.emergency_stop("global_hotkey"),
+        )
+
+        self.audit.record(
+            "app.started",
+            actor="system",
+            payload={
+                "platform_adapter": self.platform.name,
+                "monitoring_enabled": self.state.monitoring_enabled,
+                "active_model": self.config.ollama.active_model,
+            },
+        )
+        self._started = True
+        health = self.refresh_health()
+        log.info(
+            "LocalDesk started (adapter=%s, monitoring=%s)",
+            self.platform.name,
+            self.state.monitoring_enabled,
+        )
+        return health
+
+    def refresh_health(self) -> HealthSnapshot:
+        ok, detail = self.db.integrity_check()
+        audio_ok, audio_detail = sounddevice_status()
+        if not audio_ok:
+            # Surface mock status clearly when running headless
+            _, mock_detail = self.platform.audio.status()
+            if self.platform.name.startswith("mock"):
+                audio_detail = mock_detail
+        ocr_ok, ocr_detail = self.ocr.is_available()
+        snap = collect_health(
+            self.config,
+            platform_adapter=self.platform.name,
+            storage_ok=ok,
+            storage_detail=f"SQLite WAL OK ({detail}) — {self.db.path.name}",
+            audio_available=audio_ok,
+            audio_detail=audio_detail,
+        )
+        snap = snap.model_copy(
+            update={
+                "ocr": snap.ocr.model_copy(
+                    update={
+                        "ok": ocr_ok,
+                        "status": "ready" if ocr_ok else "optional_missing",
+                        "detail": ocr_detail,
+                    }
+                )
+            }
+        )
+        self._last_health = snap
+        self.event_bus.publish("health.updated", health=snap.model_dump())
+        return snap
+
+    def capture_preview(self) -> ObservationBundle | None:
+        """Capture one redacted in-memory frame ONLY while monitoring is ON."""
+        if not self.state.monitoring_enabled:
+            self.observer.clear()
+            return None
+        return self.observer.observe(run_ocr=False)
+
+    def submit_command(self, text: str) -> TaskReport:
+        """Handle a text or transcribed voice command through the full cycle."""
+        clean = text.strip()
+        if not clean:
+            return TaskReport(
+                task_id="",
+                goal="",
+                status=TaskStatus.CANCELLED,
+                summary="Empty command ignored.",
+            )
+        self.message_repo.append("user", clean)
+        self.working_memory.add_turn("user", clean)
+
+        intent = self.interpreter.interpret(clean)
+        if intent.kind == IntentKind.SCREEN_QUESTION:
+            answer = self.answer_screen_question(clean)
+            self.message_repo.append("assistant", answer)
+            self.working_memory.add_turn("assistant", answer)
+            self.event_bus.publish("chat.reply", role="assistant", content=answer)
+            return TaskReport(
+                task_id=self.task_repo.create(clean, status=TaskStatus.COMPLETED.value),
+                goal=clean,
+                status=TaskStatus.COMPLETED,
+                planner_source="screen_qa",
+                summary=answer,
+            )
+
+        report = self.task_engine.run_task(clean)
+        self.message_repo.append("assistant", report.summary, task_id=report.task_id)
+        self.working_memory.add_turn("assistant", report.summary)
+        self.event_bus.publish(
+            "chat.reply", role="assistant", content=report.summary, task_id=report.task_id
+        )
+        return report
+
+    def answer_screen_question(self, question: str) -> str:
+        """Answer a read-only question about the active screen using UIA+OCR (+ optional VLM)."""
+        if not self.state.monitoring_enabled:
+            return "Monitoring is OFF. Enable Monitoring so I can inspect the screen."
+        bundle = self.observer.observe(run_ocr=True)
+        obs_text = format_untrusted_observation(bundle.observation)
+        try:
+            model = self.router.select(needs_vision=True)
+            img_b64 = encode_frame_for_vlm(bundle.frame)
+            return self.ollama.chat(
+                model,
+                [
+                    {"role": "system", "content": QA_SYSTEM_PROMPT},
+                    {"role": "user", "content": f"Question: {question}\n\n{obs_text}"},
+                ],
+                images_b64=[img_b64],
+                stop_check=self.stop_controller.check,
+            )
+        except Exception as exc:
+            # Helpful deterministic fallback when Ollama is offline in M1–M4 tests!
+            win = bundle.observation.active_window
+            win_desc = f"{win.title!r} ({win.process_name})" if win else "unknown window"
+            ocr_preview = " ".join(ln.text for ln in bundle.observation.ocr_lines[:10])
+            fallback = f"Active window: {win_desc}."
+            if bundle.observation.redacted:
+                fallback += f" Redaction applied ({bundle.observation.redaction_reason})."
+            elif ocr_preview:
+                fallback += f" Visible text: {ocr_preview[:240]}"
+            return f"{fallback} (Local Ollama vision unavailable: {type(exc).__name__})"
+
+    def find_interrupted_tasks(self) -> list[dict[str, Any]]:
+        return self.checkpointer.find_interrupted_tasks()
+
+    def discard_interrupted_task(self, task_id: str) -> None:
+        self.checkpointer.mark_discarded(task_id)
+        self.audit.record("task.discarded_after_interrupt", "user", {"task_id": task_id})
+
+    def resume_interrupted_task(self, task_entry: dict[str, Any]) -> TaskReport:
+        cp = task_entry.get("checkpoint") or {}
+        remaining = [ProposedAction.model_validate(s) for s in cp.get("remaining_steps", [])]
+        return self.task_engine.run_task(
+            str(task_entry["goal"]),
+            resume_task_id=str(task_entry["task_id"]),
+            resume_steps=remaining,
+            start_step_index=int(cp.get("next_step_index", 0)),
+        )
+
+    def set_monitoring(self, enabled: bool) -> AppStateSnapshot:
+        snap = self.state.set_monitoring(enabled)
+        if not enabled:
+            self.observer.clear()
+        self.audit.record(
+            "monitoring.changed",
+            actor="user",
+            payload={"enabled": enabled, "status": snap.status_label},
+        )
+        return snap
+
+    def pause(self) -> AppStateSnapshot:
+        snap = self.state.pause()
+        self.audit.record("task.paused", actor="user", payload={"status": snap.status_label})
+        return snap
+
+    def resume(self) -> AppStateSnapshot:
+        snap = self.state.resume()
+        self.audit.record("task.resumed", actor="user", payload={"status": snap.status_label})
+        return snap
+
+    def emergency_stop(self, reason: str = "gui_button") -> AppStateSnapshot:
+        self.stop_controller.trigger(reason=reason)
+        snap = self.state.snapshot()
+        self.audit.record(
+            "emergency_stop.triggered",
+            actor="user",
+            payload={"reason": reason, "status": snap.status_label},
+        )
+        return snap
+
+    def reset_emergency_stop(self) -> AppStateSnapshot:
+        self.stop_controller.reset()
+        snap = self.state.snapshot()
+        self.audit.record(
+            "emergency_stop.reset",
+            actor="user",
+            payload={"status": snap.status_label},
+        )
+        return snap
+
+    def update_settings(self, updates: dict[str, Any]) -> None:
+        app_updates: dict[str, Any] = {}
+        ollama_updates: dict[str, Any] = {}
+        if "preview_fps" in updates:
+            fps = float(updates["preview_fps"])
+            if not 0.2 <= fps <= 5.0:
+                raise ValueError("preview_fps must be between 0.2 and 5.0")
+            app_updates["preview_fps"] = fps
+        if "emergency_stop_hotkey" in updates:
+            hk = str(updates["emergency_stop_hotkey"]).strip()
+            if not hk:
+                raise ValueError("emergency_stop_hotkey cannot be empty")
+            app_updates["emergency_stop_hotkey"] = hk
+        if "active_model" in updates:
+            candidate = self.config.ollama.model_dump()
+            candidate["active_model"] = str(updates["active_model"]).strip()
+            candidate["vision_model"] = candidate["active_model"]
+            validated = OllamaSettings.model_validate(candidate)
+            ollama_updates["active_model"] = validated.active_model
+            ollama_updates["vision_model"] = validated.vision_model
+        if "num_ctx" in updates:
+            candidate = self.config.ollama.model_dump()
+            candidate["num_ctx"] = int(updates["num_ctx"])
+            validated = OllamaSettings.model_validate(candidate)
+            ollama_updates["num_ctx"] = validated.num_ctx
+
+        if app_updates:
+            self.config = self.config.model_copy(
+                update={"app": self.config.app.model_copy(update=app_updates)}
+            )
+            for k, v in app_updates.items():
+                self.settings_repo.set(f"app.{k}", v)
+        if ollama_updates:
+            self.config = self.config.model_copy(
+                update={"ollama": self.config.ollama.model_copy(update=ollama_updates)}
+            )
+            for k, v in ollama_updates.items():
+                self.settings_repo.set(f"ollama.{k}", v)
+            self.router.text_model = self.config.ollama.active_model
+            self.router.vision_model = self.config.ollama.vision_model
+            self.ollama.num_ctx = self.config.ollama.num_ctx
+
+        self.audit.record(
+            "settings.updated",
+            actor="user",
+            payload={"app": app_updates, "ollama": ollama_updates},
+        )
+        self.event_bus.publish("settings.updated", app=app_updates, ollama=ollama_updates)
+
+    def verify_audit_chain(self) -> tuple[bool, int, str | None]:
+        return self.audit.verify()
+
+    def export_audit_jsonl(self, dest: Path) -> int:
+        return self.audit.export_jsonl(dest)
+
+    def purge_history_and_cache(self) -> dict[str, int]:
+        counts = self.history.purge_history_and_cache(self.dirs["cache"], self.dirs["tmp"])
+        self.audit.record("history.purged", actor="user", payload=counts)
+        return counts
+
+    def recent_audit_events(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self.audit.recent(limit=limit)
+
+    def list_tasks(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self.history.recent_tasks(limit=limit)
+
+    def get_preview_frame(self) -> Image.Image | None:
+        bundle = self.capture_preview()
+        return bundle.frame if bundle is not None else None
+
+    def shutdown(self) -> None:
+        if not self._started:
+            self.db.close()
+            return
+        try:
+            self.observer.clear()
+            self.platform.hotkey.unregister()
+            self.voice.stop_speaking()
+            self.platform.audio.stop_playback()
+            self.platform.input.release_all_modifiers()
+            self.privacy.wipe_directory(self.dirs["tmp"])
+            self.audit.record("app.shutdown", actor="system", payload={})
+        except Exception:
+            log.exception("Non-fatal error during shutdown cleanup")
+        finally:
+            self.db.close()
+            self._started = False
+            log.info("LocalDesk shut down cleanly")

@@ -1,0 +1,33 @@
+# Virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local runtime data (never commit DB, logs, captures, or audio)
+*.db
+*.db-wal
+*.db-shm
+*.jsonl
+*.log
+cache/
+tmp/
+screenshots/
+*.wav
+
+# Packaging artifacts
+build/
+dist/
+*.exe
+*.spec.bak
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

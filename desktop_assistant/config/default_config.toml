@@ -1,0 +1,39 @@
+# LocalDesk Assistant — Default Configuration (No secrets allowed)
+
+[app]
+name = "LocalDesk Assistant"
+platform_mode = "auto"          # "auto" | "windows" | "mock"
+monitoring_on_startup = false   # Safety default: monitoring always starts OFF
+preview_fps = 1.0               # Range: 0.2 to 5.0
+emergency_stop_hotkey = "Ctrl+Alt+Shift+Esc"
+log_level = "INFO"
+
+[ollama]
+base_url = "http://127.0.0.1:11434"  # Loopback ONLY enforced in code
+active_model = "qwen3-vl:2b"         # Unified text+vision default for 16 GB RAM
+vision_model = "qwen3-vl:2b"
+num_ctx = 4096                       # Hard cap protects 16 GB RAM
+keep_alive = "5m"
+max_loaded_models = 1
+timeout_seconds = 60.0
+allow_cloud_models = false           # Local-first policy: reject ':cloud' tags
+
+[memory_budget]
+ram_warning_percent = 85.0
+ram_critical_percent = 92.0
+max_task_steps = 25
+
+[privacy]
+save_screenshots = false             # In-memory only by default
+save_audio = false                   # In-memory only by default
+retention_days = 7                   # Used only if user opts in later
+mask_password_fields = true
+redact_logs = true
+
+[voice]
+enabled = false                      # Activated in Milestone M5
+mode = "push_to_talk"                # "push_to_talk" only in v1.0
+language = "en"
+stt_model = "base.en"
+tts_engine = "kokoro"                # Fallback: "espeak-ng" / "sapi5"
+espeak_path = ""                     # Auto-detected from PATH if empty

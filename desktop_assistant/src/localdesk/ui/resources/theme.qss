@@ -1,0 +1,165 @@
+/* LocalDesk Assistant — High-contrast local desktop QSS theme */
+
+QMainWindow, QDialog, QWidget#rootWidget {
+    background-color: #11151d;
+    color: #e6ebf2;
+    font-family: "Segoe UI", "Inter", "DejaVu Sans", sans-serif;
+    font-size: 13px;
+}
+
+QFrame#headerBar {
+    background-color: #181e29;
+    border-bottom: 1px solid #2a3345;
+}
+
+QFrame#statusBadge {
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-weight: 700;
+}
+
+QLabel#badgeOff {
+    background-color: #2c3547;
+    color: #cbd5e1;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-weight: 700;
+}
+
+QLabel#badgeOn {
+    background-color: #133b27;
+    color: #6ee7b7;
+    border: 1px solid #10b981;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-weight: 700;
+}
+
+QLabel#badgePaused {
+    background-color: #422e0f;
+    color: #fcd34d;
+    border: 1px solid #f59e0b;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-weight: 700;
+}
+
+QLabel#badgeStop {
+    background-color: #5c161c;
+    color: #fecaca;
+    border: 1px solid #ef4444;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-weight: 700;
+}
+
+QFrame#healthCard {
+    background-color: #1a212e;
+    border: 1px solid #2b3548;
+    border-radius: 10px;
+}
+
+QLabel#cardTitle {
+    color: #94a3b8;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QLabel#cardValue {
+    color: #f8fafc;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+QLabel#cardDetail {
+    color: #94a3b8;
+    font-size: 11px;
+}
+
+QPushButton {
+    background-color: #242d3d;
+    color: #e2e8f0;
+    border: 1px solid #38445c;
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-weight: 600;
+}
+
+QPushButton:hover {
+    background-color: #2f3a4f;
+}
+
+QPushButton:disabled {
+    background-color: #1b222e;
+    color: #64748b;
+    border-color: #273142;
+}
+
+QPushButton#primaryBtn {
+    background-color: #1d4ed8;
+    border-color: #2563eb;
+    color: #ffffff;
+}
+
+QPushButton#primaryBtn:hover {
+    background-color: #2563eb;
+}
+
+QPushButton#stopBtn {
+    background-color: #b91c1c;
+    border: 1px solid #ef4444;
+    color: #ffffff;
+    font-weight: 800;
+    padding: 7px 16px;
+}
+
+QPushButton#stopBtn:hover {
+    background-color: #dc2626;
+}
+
+QTabWidget::pane {
+    border: 1px solid #283142;
+    background-color: #141923;
+    border-radius: 8px;
+}
+
+QTabBar::tab {
+    background-color: #1a212e;
+    color: #94a3b8;
+    padding: 8px 16px;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    margin-right: 4px;
+}
+
+QTabBar::tab:selected {
+    background-color: #242d3d;
+    color: #f8fafc;
+    font-weight: 600;
+}
+
+QTableWidget {
+    background-color: #141923;
+    gridline-color: #263042;
+    color: #e2e8f0;
+    border: 1px solid #283142;
+}
+
+QHeaderView::section {
+    background-color: #1d2534;
+    color: #cbd5e1;
+    padding: 6px;
+    border: none;
+    border-right: 1px solid #2a3447;
+    font-weight: 600;
+}
+
+QLabel#previewBlank {
+    background-color: #0d1118;
+    border: 2px dashed #334155;
+    border-radius: 10px;
+    color: #94a3b8;
+    font-size: 16px;
+    font-weight: 600;
+}
