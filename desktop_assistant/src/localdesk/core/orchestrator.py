@@ -552,25 +552,29 @@ class Orchestrator:
             model = self.router.select(needs_vision=use_vision)
             images = [encode_frame_for_vlm(bundle.frame)] if use_vision else None
             if stream_id is not None and type(self.ollama) is OllamaClient:
-                return self.ollama.chat_stream(
+                reply = self.ollama.chat_stream(
                     model,
                     messages,
                     on_chunk=lambda delta: self.event_bus.publish(
                         "chat.stream_chunk", stream_id=stream_id, delta=delta
                     ),
                     images_b64=images,
-                    num_predict=256,
+                    num_predict=512,
                     think=False,
                     stop_check=self.stop_controller.check,
                 )
-            return self.ollama.chat(
-                model,
-                messages,
-                images_b64=images,
-                num_predict=256,
-                think=False,
-                stop_check=self.stop_controller.check,
-            )
+            else:
+                reply = self.ollama.chat(
+                    model,
+                    messages,
+                    images_b64=images,
+                    num_predict=512,
+                    think=False,
+                    stop_check=self.stop_controller.check,
+                )
+            if reply.strip():
+                return reply
+            raise ValueError("Ollama returned an empty response")
         except Exception as exc:
             # Helpful deterministic fallback when Ollama is offline in M1–M4 tests!
             win = bundle.observation.active_window

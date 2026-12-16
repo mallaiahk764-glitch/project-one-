@@ -154,7 +154,12 @@ class OllamaClient:
             resp.raise_for_status()
             data = resp.json()
         message = data.get("message", {}) or {}
-        return str(message.get("content", ""))
+        content = str(message.get("content", "")).strip()
+        if not content:
+            thinking = str(message.get("thinking", "")).strip()
+            if thinking:
+                return thinking
+        return content
 
     def chat_stream(
         self,
@@ -201,6 +206,9 @@ class OllamaClient:
             payload["format"] = "json"
 
         parts: list[str] = []
+        thinking_parts: list[str] = []
+        done_reason = ""
+        eval_count = 0
         with httpx.Client(timeout=self.timeout_seconds, trust_env=False) as client:
             for attempt in range(2):
                 with client.stream("POST", f"{self.base_url}/api/chat", json=payload) as resp:
@@ -225,7 +233,27 @@ class OllamaClient:
                             parts.append(delta)
                             if on_chunk is not None:
                                 on_chunk(delta)
+                        else:
+                            t_delta = str(msg.get("thinking", ""))
+                            if t_delta:
+                                thinking_parts.append(t_delta)
                         if obj.get("done"):
+                            done_reason = str(obj.get("done_reason", ""))
+                            eval_count = int(obj.get("eval_count", 0) or 0)
                             break
                     break
-        return "".join(parts)
+        text = "".join(parts).strip()
+        if not text:
+            log.info(
+                "Ollama %s returned empty content (done_reason=%r, eval_count=%d, thinking_len=%d)",
+                tag,
+                done_reason,
+                eval_count,
+                sum(len(p) for p in thinking_parts),
+            )
+            if thinking_parts:
+                fallback_text = "".join(thinking_parts).strip()
+                if on_chunk is not None:
+                    on_chunk(fallback_text)
+                return fallback_text
+        return text
