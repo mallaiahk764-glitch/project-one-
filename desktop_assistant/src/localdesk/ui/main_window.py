@@ -28,6 +28,7 @@ from localdesk.ui.widgets.approval_dialog import ApprovalDialog
 from localdesk.ui.widgets.chat_panel import ChatPanel
 from localdesk.ui.widgets.dashboard import DashboardPanel
 from localdesk.ui.widgets.history_panel import HistoryPanel
+from localdesk.ui.widgets.overlay import TargetHighlightOverlay
 from localdesk.ui.widgets.screen_preview import ScreenPreviewPanel
 from localdesk.ui.widgets.settings_dialog import SettingsDialog
 from localdesk.ui.widgets.task_panel import TaskProgressPanel
@@ -79,9 +80,12 @@ class MainWindow(QMainWindow):
         self.bridge.health_updated.connect(self._apply_health)
         self.bridge.monitoring_changed.connect(self._on_monitoring_changed)
         self.bridge.chat_reply.connect(self._on_chat_reply)
+        self.bridge.chat_stream_chunk.connect(self._on_chat_stream_chunk)
         self.bridge.task_step.connect(self._on_task_step)
         self.bridge.task_status.connect(self._on_task_status)
         self.bridge.voice_status.connect(self.chat_panel_voice_status)
+        self._overlay = TargetHighlightOverlay()
+        self.bridge.highlight_rect.connect(self._overlay.flash_rect)
 
         self._approval_broker = _ApprovalBroker(self)
         self.orchestrator.set_approval_callback(self._approval_broker.ask_blocking)
@@ -262,6 +266,9 @@ class MainWindow(QMainWindow):
         self.chat_panel.append_message(role, content)
         self.history.reload()
 
+    def _on_chat_stream_chunk(self, stream_id: str, delta: str) -> None:
+        self.chat_panel.append_stream_chunk(stream_id, delta)
+
     def _on_task_step(self, payload: dict[str, Any]) -> None:
         self.tasks_panel.upsert_step(payload)
 
@@ -323,6 +330,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         self._preview_timer.stop()
+        self._overlay.close()
         self.orchestrator.mic_recorder.abort()
         self.orchestrator.set_approval_callback(None)
         self.bridge.close()

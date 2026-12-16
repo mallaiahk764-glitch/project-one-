@@ -56,6 +56,7 @@ class MockInput:
 class MockAppLauncher:
     def __init__(self, desktop: FakeDesktop) -> None:
         self._desktop = desktop
+        self.system_controls: list[str] = []
 
     def launch_allowlisted(self, app_id: str) -> bool:
         key = app_id.strip().lower()
@@ -69,20 +70,30 @@ class MockAppLauncher:
             return True
         return False
 
+    def system_control(self, action: str) -> bool:
+        self.system_controls.append(action)
+        return True
+
 
 class MockHotkey:
     def __init__(self) -> None:
         self.registered_combo: str | None = None
         self._callback: Callable[[], object] | None = None
+        self.extra_hotkeys: dict[str, Callable[[], object]] = {}
 
     def register(self, combo: str, callback: Callable[[], object]) -> bool:
         self.registered_combo = combo
         self._callback = callback
         return True
 
+    def register_extra(self, combo: str, callback: Callable[[], object]) -> bool:
+        self.extra_hotkeys[combo] = callback
+        return True
+
     def unregister(self) -> None:
         self.registered_combo = None
         self._callback = None
+        self.extra_hotkeys.clear()
 
     def simulate_press(self) -> None:
         if self._callback is not None:

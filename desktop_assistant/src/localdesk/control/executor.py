@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 
 from localdesk.control.browser import open_safe_url
 from localdesk.control.wait import wait_until
@@ -22,11 +23,13 @@ class ActionExecutor:
         state: AppState,
         approvals: ApprovalManager,
         emergency_stop: EmergencyStop,
+        on_highlight: Callable[[int, int, int, int, str, str], None] | None = None,
     ) -> None:
         self._platform = platform
         self._state = state
         self._approvals = approvals
         self._stop = emergency_stop
+        self._on_highlight = on_highlight
 
     def execute(self, action: ProposedAction, token: AuthToken, step_index: int = 0) -> StepResult:
         if self._stop.is_triggered:
@@ -176,6 +179,8 @@ class ActionExecutor:
                 x = int(params.get("x", 0))
                 y = int(params.get("y", 0))
                 btn = str(params.get("button", "left"))
+                if self._on_highlight is not None:
+                    self._on_highlight(x - 24, y - 24, 48, 48, f"{atype} ({btn})", "#10b981")
                 self._platform.input.click(x, y, button=btn, double=(atype == "double_click"))
                 return StepResult(
                     step_index=step_index,
@@ -183,6 +188,18 @@ class ActionExecutor:
                     success=True,
                     verified=False,
                     evidence=f"{atype} ({btn}) at ({x}, {y}).",
+                )
+
+            if atype == "system_control":
+                ctrl = str(params.get("control", action.target)).strip().lower()
+                ok = self._platform.launcher.system_control(ctrl)
+                return StepResult(
+                    step_index=step_index,
+                    action_type=atype,
+                    success=ok,
+                    verified=ok,
+                    evidence=f"Executed system control '{ctrl}'." if ok else "",
+                    error=None if ok else f"System control '{ctrl}' failed or unsupported.",
                 )
 
             if atype == "move_mouse":

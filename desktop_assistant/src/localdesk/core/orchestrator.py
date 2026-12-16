@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,7 @@ from localdesk.storage.repositories import (
 )
 from localdesk.tasks.engine import ApprovalCallback, TaskEngine, TaskReport
 from localdesk.vision.manager import ObservationBundle, ObservationManager
-from localdesk.vision.ocr import OCRPort, RapidOCREngine
+from localdesk.vision.ocr import OCRPort, RapidOCREngine, WindowsMediaOCREngine
 from localdesk.vision.redactor import FrameRedactor
 from localdesk.vision.vlm import encode_frame_for_vlm, format_untrusted_observation
 from localdesk.voice.audio_io import MicrophoneRecorder, sounddevice_status
@@ -108,8 +109,23 @@ class Orchestrator:
         self.stop_controller.register_abort_callback(self.platform.input.release_all_modifiers)
         self.stop_controller.register_abort_callback(self.platform.audio.stop_playback)
 
-        # Vision
-        self.ocr: OCRPort = ocr_engine or RapidOCREngine()
+        # Vision (auto-fallback to built-in Windows.Media.Ocr when RapidOCR unavailable)
+        if ocr_engine is not None:
+            chosen_ocr: OCRPort = ocr_engine
+        else:
+            rapid = RapidOCREngine()
+            rapid_ok, _rapid_detail = rapid.is_available()
+            if rapid_ok:
+                chosen_ocr = rapid
+            else:
+                win_ocr = WindowsMediaOCREngine()
+                win_ok, win_detail = win_ocr.is_available()
+                if win_ok:
+                    log.info("Using built-in Windows.Media.Ocr (%s)", win_detail)
+                    chosen_ocr = win_ocr
+                else:
+                    chosen_ocr = rapid
+        self.ocr: OCRPort = chosen_ocr
         self.redactor = FrameRedactor(self.privacy)
         self.observer = ObservationManager(self.platform, self.state, self.redactor, self.ocr)
 
@@ -132,7 +148,11 @@ class Orchestrator:
 
         # Control & Task Engine
         self.executor = ActionExecutor(
-            self.platform, self.state, self.approvals, self.stop_controller
+            self.platform,
+            self.state,
+            self.approvals,
+            self.stop_controller,
+            on_highlight=self._emit_highlight,
         )
         self._approval_cb = approval_callback
         self.task_engine = TaskEngine(
@@ -204,7 +224,24 @@ class Orchestrator:
     def set_approval_callback(self, callback: ApprovalCallback | None) -> None:
         self._approval_cb = callback
 
+    def _emit_highlight(
+        self, x: int, y: int, w: int, h: int, label: str = "", color: str = "#10b981"
+    ) -> None:
+        self.event_bus.publish(
+            "ui.highlight_rect", x=x, y=y, w=w, h=h, label=label, color=color
+        )
+
     def _dispatch_approval(self, req: ApprovalRequest) -> bool:
+        params = req.action.params
+        if "x" in params and "y" in params:
+            self._emit_highlight(
+                int(params["x"]) - 28,
+                int(params["y"]) - 28,
+                56,
+                56,
+                f"APPROVE? {req.action.action_type}",
+                "#f59e0b",
+            )
         if self._approval_cb is None:
             return False
         return bool(self._approval_cb(req))
@@ -254,10 +291,14 @@ class Orchestrator:
             )
             self.ollama.num_ctx = saved_ctx
 
-        # Register global emergency stop hotkey (graceful on mock/conflict)
+        # Register global emergency stop hotkey + Ctrl+Alt+Space Push-to-Talk toggle
         self.platform.hotkey.register(
             self.config.app.emergency_stop_hotkey,
             lambda: self.emergency_stop("global_hotkey"),
+        )
+        self.platform.hotkey.register_extra(
+            "Ctrl+Alt+Space",
+            self.toggle_voice_recording,
         )
 
         self.audit.record(
@@ -336,10 +377,13 @@ class Orchestrator:
 
         intent = self.interpreter.interpret(clean)
         if intent.kind == IntentKind.SCREEN_QUESTION:
-            answer = self.answer_screen_question(clean)
+            stream_id = uuid.uuid4().hex[:10]
+            answer = self.answer_screen_question(clean, stream_id=stream_id)
             self.message_repo.append("assistant", answer)
             self.working_memory.add_turn("assistant", answer)
-            self.event_bus.publish("chat.reply", role="assistant", content=answer)
+            self.event_bus.publish(
+                "chat.reply", role="assistant", content=answer, stream_id=stream_id
+            )
             self._maybe_speak_reply(answer)
             return TaskReport(
                 task_id=self.task_repo.create(clean, status=TaskStatus.COMPLETED.value),
@@ -460,22 +504,69 @@ class Orchestrator:
         self.submit_command(transcript)
         return transcript, VoiceControlCommand.NONE
 
-    def answer_screen_question(self, question: str) -> str:
-        """Answer a read-only question about the active screen using UIA+OCR (+ optional VLM)."""
+    def toggle_voice_recording(self) -> None:
+        """Toggle global Push-to-Talk recording safely from hotkey thread."""
+        if self.mic_recorder.is_recording:
+            threading.Thread(
+                target=self.stop_voice_recording_and_submit,
+                name="voice-hotkey-worker",
+                daemon=True,
+            ).start()
+        else:
+            self.start_voice_recording()
+
+    def answer_screen_question(self, question: str, *, stream_id: str | None = None) -> str:
+        """UIA-first, streaming screen Q&A (attaches vision image only when needed)."""
         if not self.state.monitoring_enabled:
             return "Monitoring is OFF. Enable Monitoring so I can inspect the screen."
-        bundle = self.observer.observe(run_ocr=True)
+
+        visual_keywords = (
+            "image",
+            "picture",
+            "photo",
+            "color",
+            "colour",
+            "icon",
+            "layout",
+            "look",
+            "chart",
+            "graph",
+            "screenshot",
+            "visual",
+            "drawing",
+        )
+        q_low = question.lower()
+        wants_vision = any(kw in q_low for kw in visual_keywords)
+
+        bundle = self.observer.observe(run_ocr=wants_vision)
+        rich_uia = sum(1 for el in bundle.observation.ui_elements if el.name or el.value)
+        use_vision = wants_vision or rich_uia < 3
+        if use_vision and not bundle.observation.ocr_lines:
+            bundle = self.observer.observe(run_ocr=True)
         obs_text = format_untrusted_observation(bundle.observation)
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": QA_SYSTEM_PROMPT},
+            {"role": "user", "content": f"Question: {question}\n\n{obs_text}"},
+        ]
         try:
-            model = self.router.select(needs_vision=True)
-            img_b64 = encode_frame_for_vlm(bundle.frame)
+            model = self.router.select(needs_vision=use_vision)
+            images = [encode_frame_for_vlm(bundle.frame)] if use_vision else None
+            if stream_id is not None and type(self.ollama) is OllamaClient:
+                return self.ollama.chat_stream(
+                    model,
+                    messages,
+                    on_chunk=lambda delta: self.event_bus.publish(
+                        "chat.stream_chunk", stream_id=stream_id, delta=delta
+                    ),
+                    images_b64=images,
+                    num_predict=256,
+                    think=False,
+                    stop_check=self.stop_controller.check,
+                )
             return self.ollama.chat(
                 model,
-                [
-                    {"role": "system", "content": QA_SYSTEM_PROMPT},
-                    {"role": "user", "content": f"Question: {question}\n\n{obs_text}"},
-                ],
-                images_b64=[img_b64],
+                messages,
+                images_b64=images,
                 num_predict=256,
                 think=False,
                 stop_check=self.stop_controller.check,
@@ -633,6 +724,9 @@ class Orchestrator:
             self.observer.clear()
             self.platform.hotkey.unregister()
             self.mic_recorder.abort()
+            close_stt = getattr(self.voice.stt, "close", None)
+            if callable(close_stt):
+                close_stt()
             self.voice.stop_speaking()
             self._fallback_tts.stop()
             self._sapi_tts.stop()

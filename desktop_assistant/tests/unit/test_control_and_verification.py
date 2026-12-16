@@ -137,3 +137,44 @@ def test_builtin_uwp_fast_paths_and_title_verification() -> None:
     )
     assert verify_expectation("window_exists:Photos", obs).verified is True
     assert verify_expectation("window_exists:Settings", obs).verified is False
+
+
+def test_system_controls_policy_discovery_and_ptt_hotkey(tmp_path: object) -> None:
+    from pathlib import Path
+
+    from localdesk.platform.windows.apps import discover_installed_apps
+    from localdesk.security.policy import PermissionPolicy
+    from localdesk.tasks.fast_paths import try_fast_path_plan
+
+    assert isinstance(tmp_path, Path)
+    # Hotkey parser supports Ctrl+Alt+Space for global Push-to-Talk
+    ptt = parse_hotkey_combo("Ctrl+Alt+Space")
+    assert ptt == (0x0002 | 0x0001, 0x20)
+
+    # Start Menu discovery skips shells & uninstallers
+    root = tmp_path / "Programs"
+    root.mkdir()
+    (root / "Google Chrome.lnk").write_bytes(b"")
+    (root / "Windows PowerShell.lnk").write_bytes(b"")
+    (root / "Uninstall App.lnk").write_bytes(b"")
+    apps = discover_installed_apps([root])
+    assert "google chrome" in apps
+    assert "windows powershell" not in apps
+    assert "uninstall app" not in apps
+
+    # Policy tiers for system controls & unlisted apps
+    policy = PermissionPolicy.load_default()
+    vol = try_fast_path_plan("volume up")
+    assert vol is not None and vol[0].action_type == "system_control"
+    assert policy.evaluate(vol[0]).tier == PermissionTier.AUTO
+
+    lock = try_fast_path_plan("lock screen")
+    assert lock is not None
+    assert policy.evaluate(lock[0]).tier == PermissionTier.ASK
+
+    unknown = ProposedAction(action_type="system_control", target="wipe_disk")
+    assert policy.evaluate(unknown).tier == PermissionTier.BLOCK
+
+    chrome = try_fast_path_plan("open chrome")
+    assert chrome is not None and chrome[0].params["app_id"] == "chrome"
+    assert policy.evaluate(chrome[0]).tier == PermissionTier.ASK

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -31,6 +32,7 @@ class ChatPanel(QWidget):
         self._on_toggle_voice = on_toggle_voice
         self._on_toggle_speak_replies = on_toggle_speak_replies
         self._voice_recording = False
+        self._active_stream_id: str | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
@@ -68,7 +70,7 @@ class ChatPanel(QWidget):
 
         self.voice_btn = QPushButton("Start Voice")
         self.voice_btn.setToolTip(
-            "Click to record in-memory English speech (max 30s), click again to send."
+            "Click (or press Ctrl+Alt+Space anywhere) to speak English (max 30s, in-memory only)."
         )
         self.voice_btn.setEnabled(on_toggle_voice is not None)
         self.voice_btn.clicked.connect(self._handle_voice_click)
@@ -127,6 +129,27 @@ class ChatPanel(QWidget):
             self.voice_btn.setStyleSheet("")
             self.voice_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
 
+    def append_stream_chunk(self, stream_id: str, delta: str) -> None:
+        if not delta:
+            return
+        cursor = self.transcript.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        if self._active_stream_id != stream_id:
+            self._active_stream_id = stream_id
+            cursor.insertText("[LOCALDESK] ")
+        cursor.insertText(delta)
+        self.transcript.setTextCursor(cursor)
+        self.transcript.ensureCursorVisible()
+
     def append_message(self, role: str, text: str) -> None:
+        if role == "user":
+            self._active_stream_id = None
+        elif self._active_stream_id is not None:
+            cursor = self.transcript.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            cursor.insertText("\n\n")
+            self.transcript.setTextCursor(cursor)
+            self._active_stream_id = None
+            return
         prefix = "YOU" if role == "user" else "LOCALDESK"
         self.transcript.append(f"[{prefix}] {text}\n")

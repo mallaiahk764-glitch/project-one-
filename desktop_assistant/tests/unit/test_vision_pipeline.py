@@ -96,3 +96,12 @@ def test_diff_and_vlm_untrusted_framing() -> None:
     assert "<<<UNTRUSTED_DESKTOP_OBSERVATION>>>" in fenced
     assert "Hello World" in fenced
     assert "<<<END_UNTRUSTED_DESKTOP_OBSERVATION>>>" in fenced
+
+
+def test_windows_media_ocr_platform_guard() -> None:
+    from localdesk.vision.ocr import WindowsMediaOCREngine
+
+    eng = WindowsMediaOCREngine(platform_override="linux")
+    ok, msg = eng.is_available()
+    assert ok is False and "Windows" in msg
+    assert eng.extract(Image.new("RGB", (32, 32), (0, 0, 0))) == []

@@ -231,6 +231,39 @@ class PermissionPolicy:
                 reason="Opening read-only web URL in default browser.",
             )
 
+        # 5b. Built-in OS system controls (volume/media/snap AUTO, lock_screen ASK, else BLOCK)
+        if atype == "system_control":
+            ctrl = str(action.params.get("control", action.target)).strip().lower()
+            safe_auto_controls = {
+                "volume_up",
+                "volume_down",
+                "volume_mute",
+                "media_play_pause",
+                "media_next",
+                "media_prev",
+                "snap_left",
+                "snap_right",
+                "snap_maximize",
+                "snap_minimize",
+            }
+            if ctrl in safe_auto_controls:
+                return PolicyDecision(
+                    tier=PermissionTier.AUTO,
+                    rule=f"system_control:{ctrl}",
+                    reason=f"Safe non-destructive system control '{ctrl}'.",
+                )
+            if ctrl == "lock_screen":
+                return PolicyDecision(
+                    tier=PermissionTier.ASK,
+                    rule="system_control:lock_screen",
+                    reason="Locking the screen requires confirmation.",
+                )
+            return PolicyDecision(
+                tier=PermissionTier.BLOCK,
+                rule="block_unknown_system_control",
+                reason=f"Unknown or unsafe system control '{ctrl}' blocked (fail-closed).",
+            )
+
         # 6. Explicit ASK-tier actions
         if atype in self.ask_actions:
             return PolicyDecision(

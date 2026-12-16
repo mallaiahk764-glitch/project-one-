@@ -54,4 +54,11 @@ def test_main_window_monitoring_and_emergency_stop(
     win.chat_panel.set_voice_status("Idle", False)
     assert win.chat_panel.voice_btn.text() == "Start Voice"
     assert win.chat_panel.speak_replies_chk.isChecked() is False
+    assert win._overlay.isVisible() is False
+
+    win.chat_panel.append_stream_chunk("s1", "Hello ")
+    win.chat_panel.append_stream_chunk("s1", "world!")
+    assert "[LOCALDESK] Hello world!" in win.chat_panel.transcript.toPlainText()
+    win.chat_panel.append_message("assistant", "Hello world!")
+    assert win.chat_panel._active_stream_id is None
     win.close()

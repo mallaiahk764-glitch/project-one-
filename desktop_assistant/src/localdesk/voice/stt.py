@@ -1,12 +1,14 @@
-"""STT ports: faster-whisper CPU int8 + Microsoft-signed Windows Speech (SAPI) fallback."""
+"""STT ports: faster-whisper CPU int8 + persistent Windows Speech (SAPI) with command grammar."""
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import logging
 import shutil
 import subprocess
 import sys
+import threading
 from typing import Any, Protocol
 
 import numpy as np
@@ -14,6 +16,43 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+_COMMAND_PHRASES: tuple[str, ...] = (
+    "stop",
+    "emergency stop",
+    "cancel task",
+    "pause",
+    "resume",
+    "open notepad",
+    "open notepad and type hello",
+    "open photos",
+    "open settings",
+    "open calculator",
+    "open paint",
+    "open explorer",
+    "open camera",
+    "open clock",
+    "open snipping tool",
+    "open chrome",
+    "open edge",
+    "open vs code",
+    "open word",
+    "open excel",
+    "open powerpoint",
+    "what is on my screen",
+    "volume up",
+    "volume down",
+    "mute",
+    "unmute",
+    "play pause",
+    "next track",
+    "previous track",
+    "snap window left",
+    "snap window right",
+    "maximize window",
+    "minimize window",
+    "lock screen",
+)
 
 _WIN_SAPI_PROBE_SCRIPT = (
     "Add-Type -AssemblyName System.Speech; "
@@ -24,34 +63,72 @@ _WIN_SAPI_PROBE_SCRIPT = (
     "[Console]::Out.Write($pick.Culture.Name)"
 )
 
-_WIN_SAPI_RECOGNIZE_SCRIPT = (
+_WIN_SAPI_WORKER_SCRIPT = (
     "$ErrorActionPreference = 'Stop'; "
     "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
     "Add-Type -AssemblyName System.Speech; "
-    "$ms = New-Object System.IO.MemoryStream; "
-    "[Console]::OpenStandardInput().CopyTo($ms); "
-    "if ($ms.Length -lt 320) { exit 0 }; "
-    "$ms.Position = 0; "
     "$r = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers(); "
     "if ($r.Count -eq 0) { throw 'No Windows speech recognizer installed' }; "
     "$pick = $r | Where-Object { $_.Culture.Name -like 'en-*' } | Select-Object -First 1; "
     "if (-not $pick) { $pick = $r[0] }; "
     "$rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine($pick.Id); "
-    "$rec.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); "
-    "$rec.InitialSilenceTimeout = [TimeSpan]::FromSeconds(5); "
-    "$rec.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(500); "
+    "try { "
+    "  $phrases = New-Object System.Speech.Recognition.Choices; "
+    "  foreach ($p in @("
+    + ", ".join(f"'{p}'" for p in _COMMAND_PHRASES)
+    + ")) { $phrases.Add($p) }; "
+    "  $gb = New-Object System.Speech.Recognition.GrammarBuilder($phrases); "
+    "  $gb.Culture = $pick.Culture; "
+    "  $cg = New-Object System.Speech.Recognition.Grammar($gb); "
+    "  $cg.Weight = 1.0; $cg.Priority = 10; "
+    "  $rec.LoadGrammar($cg); "
+    "} catch { }; "
+    "$dg = New-Object System.Speech.Recognition.DictationGrammar; "
+    "$dg.Weight = 0.6; "
+    "$rec.LoadGrammar($dg); "
+    "$rec.InitialSilenceTimeout = [TimeSpan]::FromSeconds(4); "
+    "$rec.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450); "
     "$fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo("
     "16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, "
     "[System.Speech.AudioFormat.AudioChannel]::Mono); "
-    "$rec.SetInputToAudioStream($ms, $fmt); "
-    "$parts = @(); "
-    "for ($i = 0; $i -lt 25 -and $ms.Position -lt $ms.Length; $i++) { "
-    "  $res = $rec.Recognize(); "
-    "  if ($null -eq $res) { break }; "
-    "  if ($res.Text) { $parts += $res.Text } "
-    "}; "
-    "$rec.Dispose(); $ms.Dispose(); "
-    "[Console]::Out.Write(($parts -join ' ').Trim())"
+    "$stdin = [Console]::OpenStandardInput(); "
+    "$lineBuf = New-Object System.Collections.Generic.List[byte]; "
+    "[Console]::Out.WriteLine('READY'); [Console]::Out.Flush(); "
+    "while ($true) { "
+    "  $lineBuf.Clear(); "
+    "  while ($true) { "
+    "    $b = $stdin.ReadByte(); "
+    "    if ($b -lt 0) { $rec.Dispose(); exit 0 }; "
+    "    if ($b -eq 10) { break }; "
+    "    $lineBuf.Add([byte]$b); "
+    "  }; "
+    "  $hdr = [System.Text.Encoding]::ASCII.GetString($lineBuf.ToArray()).Trim(); "
+    "  if ($hdr -eq 'QUIT') { $rec.Dispose(); exit 0 }; "
+    "  $n = 0; if (-not [int]::TryParse($hdr, [ref]$n) -or $n -lt 0) { "
+    "    [Console]::Out.WriteLine('{\"text\":\"\"}'); [Console]::Out.Flush(); continue "
+    "  }; "
+    "  $buf = New-Object byte[] $n; $off = 0; "
+    "  while ($off -lt $n) { "
+    "    $got = $stdin.Read($buf, $off, $n - $off); "
+    "    if ($got -le 0) { break }; "
+    "    $off += $got; "
+    "  }; "
+    "  if ($off -lt 320) { "
+    "    [Console]::Out.WriteLine('{\"text\":\"\"}'); [Console]::Out.Flush(); continue "
+    "  }; "
+    "  $ms = New-Object System.IO.MemoryStream($buf, 0, $off, $false); "
+    "  $rec.SetInputToAudioStream($ms, $fmt); "
+    "  $parts = @(); "
+    "  for ($i = 0; $i -lt 20 -and $ms.Position -lt $ms.Length; $i++) { "
+    "    $res = $rec.Recognize(); "
+    "    if ($null -eq $res) { break }; "
+    "    if ($res.Text) { $parts += $res.Text }; "
+    "  }; "
+    "  $ms.Dispose(); "
+    "  $obj = [pscustomobject]@{ text = (($parts -join ' ').Trim()) }; "
+    "  [Console]::Out.WriteLine(($obj | ConvertTo-Json -Compress)); "
+    "  [Console]::Out.Flush(); "
+    "}"
 )
 
 
@@ -119,7 +196,7 @@ class FasterWhisperSTT:
 
 
 class WindowsSapiSTT:
-    """Built-in Windows 11 System.Speech offline recognizer (Microsoft-signed, no extra DLLs)."""
+    """Persistent Windows 11 System.Speech worker (command grammar + dictation, zero disk IO)."""
 
     def __init__(
         self,
@@ -130,6 +207,8 @@ class WindowsSapiSTT:
         self._powershell_path = powershell_path
         self._platform = platform_override if platform_override is not None else sys.platform
         self._cached_status: tuple[bool, str] | None = None
+        self._lock = threading.RLock()
+        self._proc: subprocess.Popen[bytes] | None = None
 
     @property
     def name(self) -> str:
@@ -167,7 +246,7 @@ class WindowsSapiSTT:
                 culture = proc.stdout.strip() or "default"
                 res = (
                     True,
-                    f"Windows Speech (SAPI, {culture}) ready (built-in, Smart App Control safe).",
+                    f"Windows Speech (SAPI, {culture}) ready (persistent + command grammar).",
                 )
             else:
                 detail = (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"
@@ -177,30 +256,66 @@ class WindowsSapiSTT:
         self._cached_status = res
         return res
 
+    def _ensure_worker(self) -> subprocess.Popen[bytes]:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        ps_exe = self._powershell()
+        if not ps_exe:
+            raise RuntimeError("powershell.exe not found on PATH.")
+        proc = subprocess.Popen(  # noqa: S603
+            [ps_exe, "-NoProfile", "-NonInteractive", "-Command", _WIN_SAPI_WORKER_SCRIPT],
+            shell=False,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        assert proc.stdout is not None
+        ready = proc.stdout.readline().decode("utf-8", errors="replace").strip()
+        if ready != "READY":
+            stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+            proc.terminate()
+            raise RuntimeError(f"SAPI worker failed to start: {stderr.strip() or ready}")
+        self._proc = proc
+        return proc
+
     def transcribe(self, pcm_16k: np.ndarray, *, language: str = "en") -> str:
         del language
         ok, detail = self.is_available()
         if not ok:
             raise RuntimeError(detail)
-        ps_exe = self._powershell()
-        if not ps_exe:
-            raise RuntimeError("powershell.exe not found on PATH.")
         raw_bytes = pcm_float32_to_int16_bytes(pcm_16k)
         if not raw_bytes:
             return ""
-        proc = subprocess.run(  # noqa: S603
-            [ps_exe, "-NoProfile", "-NonInteractive", "-Command", _WIN_SAPI_RECOGNIZE_SCRIPT],
-            shell=False,
-            input=raw_bytes,
-            capture_output=True,
-            timeout=30.0,
-            creationflags=_CREATE_NO_WINDOW,
-            check=False,
-        )
-        if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"Windows Speech failed: {err or proc.returncode}")
-        return proc.stdout.decode("utf-8", errors="replace").strip()
+        with self._lock:
+            proc = self._ensure_worker()
+            assert proc.stdin is not None and proc.stdout is not None
+            try:
+                proc.stdin.write(f"{len(raw_bytes)}\n".encode("ascii"))
+                proc.stdin.write(raw_bytes)
+                proc.stdin.flush()
+                line = proc.stdout.readline().decode("utf-8", errors="replace").strip()
+            except Exception as exc:
+                self.close()
+                raise RuntimeError(f"Windows Speech worker failed: {exc}") from exc
+            if not line:
+                self.close()
+                raise RuntimeError("Windows Speech worker exited unexpectedly.")
+            parsed = json.loads(line)
+            return str(parsed.get("text", "")).strip()
+
+    def close(self) -> None:
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write(b"QUIT\n")
+                    proc.stdin.flush()
+                proc.wait(timeout=2.0)
+            except Exception:
+                proc.terminate()
 
 
 class MockSTT:

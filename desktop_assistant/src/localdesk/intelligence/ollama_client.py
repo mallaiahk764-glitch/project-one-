@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -154,3 +155,77 @@ class OllamaClient:
             data = resp.json()
         message = data.get("message", {}) or {}
         return str(message.get("content", ""))
+
+    def chat_stream(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        *,
+        on_chunk: Callable[[str], None] | None = None,
+        images_b64: list[str] | None = None,
+        json_mode: bool = False,
+        num_predict: int | None = None,
+        think: bool | None = None,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> str:
+        """Stream a loopback Ollama chat completion, aborting promptly on stop_check."""
+        tag = self._validate_model_tag(model)
+        if stop_check is not None and stop_check():
+            raise RuntimeError("Emergency stop active before Ollama call.")
+        if images_b64:
+            cap = self.inspect_capabilities(tag)
+            if not cap.supports_vision:
+                raise ValueError(
+                    f"Model '{tag}' is not vision-capable; refusing to send screenshot images."
+                )
+            messages = list(messages)
+            last = dict(messages[-1])
+            last["images"] = list(images_b64)
+            messages[-1] = last
+
+        options: dict[str, Any] = {"num_ctx": self.num_ctx, "temperature": 0.1}
+        if num_predict is not None and num_predict > 0:
+            options["num_predict"] = int(num_predict)
+        payload: dict[str, Any] = {
+            "model": tag,
+            "messages": messages,
+            "stream": True,
+            "keep_alive": self.keep_alive,
+            "options": options,
+        }
+        default_think = False if "qwen3" in tag.lower() else None
+        effective_think = think if think is not None else default_think
+        if effective_think is not None:
+            payload["think"] = effective_think
+        if json_mode:
+            payload["format"] = "json"
+
+        parts: list[str] = []
+        with httpx.Client(timeout=self.timeout_seconds, trust_env=False) as client:
+            for attempt in range(2):
+                with client.stream("POST", f"{self.base_url}/api/chat", json=payload) as resp:
+                    if (
+                        attempt == 0
+                        and resp.status_code == 400
+                        and "think" in payload
+                        and "think" in resp.read().decode("utf-8", errors="replace").lower()
+                    ):
+                        payload.pop("think", None)
+                        continue
+                    resp.raise_for_status()
+                    for raw_line in resp.iter_lines():
+                        if stop_check is not None and stop_check():
+                            raise RuntimeError("Emergency stop active during Ollama stream.")
+                        if not raw_line:
+                            continue
+                        obj = json.loads(raw_line)
+                        msg = obj.get("message", {}) or {}
+                        delta = str(msg.get("content", ""))
+                        if delta:
+                            parts.append(delta)
+                            if on_chunk is not None:
+                                on_chunk(delta)
+                        if obj.get("done"):
+                            break
+                    break
+        return "".join(parts)
