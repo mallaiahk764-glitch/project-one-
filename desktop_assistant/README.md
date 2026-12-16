@@ -31,29 +31,34 @@ paid cloud services.
 | `ui/` | PySide6 desktop app: Dashboard, Live Screen Preview (blank when OFF), Chat & Voice, Task Progress (with interrupt banner), `ApprovalDialog` (default Deny + 500 ms click guard), History & Audit (verify/export/purge), Settings, System Tray, persistent red `EMERGENCY STOP` |
 | `packaging/` | PyInstaller one-dir spec (`localdesk.spec`) + Inno Setup per-user non-admin installer (`installer.iss`) |
 
-## Run on Windows 11 (Non-Admin)
+## Run on Windows 11 (Non-Admin, Smart App Control Safe)
+
+Do **not** disable Windows Smart App Control, Defender, or TLS verification. Always run tools through the signed virtual-environment Python launcher (`.\.venv\Scripts\python.exe -m ...`) instead of unsigned `.venv\Scripts\pip.exe` / `.exe` shims.
 
 ```powershell
 # 1. Inspect hardware & tools (read-only)
 python desktop_assistant\scripts\inspect_windows_env.py
 
-# 2. Setup isolated Python 3.12 .venv
+# 2. Setup isolated Python 3.12/3.11 .venv (add -InstallOcr and/or -InstallVoice as needed)
 cd desktop_assistant
 .\scripts\setup_windows.ps1
 
-# 3. Optional extras (OCR & Voice; pin av<19 for faster-whisper!)
-.\.venv\Scripts\pip.exe install -e ".[ocr]"
-.\.venv\Scripts\pip.exe install -e ".[voice]" "av>=11,<19"
+# 3. Optional extras (OCR & Voice; always use `python.exe -m pip`, pin av<19 for faster-whisper!)
+.\.venv\Scripts\python.exe -m pip install -e ".[ocr]"
+.\.venv\Scripts\python.exe -m pip install -e ".[voice]" "av>=11,<19"
 
 # 4. Pull default local model (Ollama >= 0.12.7)
+# If winget hits 0x80072f19, download the signed installer from https://ollama.com/download/windows
 ollama pull qwen3-vl:2b
 
-# 5. Launch
+# 5. Launch (recommended under strict Smart App Control — runs via signed python.exe)
 .\scripts\run_dev.ps1
 
-# 6. Verify Notepad E2E, benchmark, and build installer
+# 6. Verify tests, Notepad E2E, and Windows benchmark
+.\.venv\Scripts\python.exe -m pytest --ignore=tests/windows_manual
 .\.venv\Scripts\python.exe tests\windows_manual\verify_notepad_e2e.py
 $env:LOCALDESK_BENCH_MODE="windows"
 .\.venv\Scripts\python.exe scripts\benchmark_local.py
-.\scripts\build_windows.ps1
 ```
+
+*(Note: `.\scripts\build_windows.ps1` builds a PyInstaller one-dir bundle; unsigned `.exe` binaries may be blocked by Windows Smart App Control unless signed with a trusted certificate. For personal use without changing Windows security settings, run via `.\scripts\run_dev.ps1`.)*

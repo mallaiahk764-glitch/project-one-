@@ -62,16 +62,27 @@ class WindowsGlobalHotkey:
         self._thread_id: int | None = None
         self._ready = threading.Event()
         self._registered = False
+        self.active_combo: str | None = None
 
     def register(self, combo: str, callback: Callable[[], object]) -> bool:
-        parsed = parse_hotkey_combo(combo)
-        if parsed is None:
-            log.warning("Unsupported hotkey combo: %r", combo)
-            return False
-        mods, vk = parsed
+        candidates = [combo]
+        for fallback in ("Ctrl+Alt+Shift+Pause", "Ctrl+Alt+Shift+F12"):
+            if fallback.lower() != combo.lower():
+                candidates.append(fallback)
+
         self.unregister()
         self._ready.clear()
         self._registered = False
+        self.active_combo = None
+
+        parsed_candidates: list[tuple[str, int, int]] = []
+        for candidate in candidates:
+            parsed = parse_hotkey_combo(candidate)
+            if parsed is not None:
+                parsed_candidates.append((candidate, parsed[0], parsed[1]))
+        if not parsed_candidates:
+            log.warning("Unsupported hotkey combo: %r", combo)
+            return False
 
         def _loop() -> None:
             import ctypes
@@ -81,10 +92,23 @@ class WindowsGlobalHotkey:
             kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
             self._thread_id = int(kernel32.GetCurrentThreadId())
             hotkey_id = 1
-            if not user32.RegisterHotKey(None, hotkey_id, mods, vk):
-                log.warning("RegisterHotKey failed for %r (already in use?)", combo)
+            chosen: str | None = None
+            for candidate, mods, vk in parsed_candidates:
+                if user32.RegisterHotKey(None, hotkey_id, mods, vk):
+                    chosen = candidate
+                    break
+                err = int(kernel32.GetLastError())
+                log.warning(
+                    "RegisterHotKey failed for %r (Win32 error %d); trying fallback if available",
+                    candidate,
+                    err,
+                )
+            if chosen is None:
                 self._ready.set()
                 return
+            self.active_combo = chosen
+            if chosen.lower() != combo.lower():
+                log.info("Registered fallback Emergency Stop hotkey: %s", chosen)
             self._registered = True
             self._ready.set()
             msg = wt.MSG()

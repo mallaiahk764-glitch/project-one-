@@ -1,5 +1,11 @@
 # Non-admin Windows 11 development setup for LocalDesk Assistant
-# Does NOT modify global Python or existing repo files outside desktop_assistant/
+# Does NOT modify global Python, Windows security policies, or existing repo files outside desktop_assistant/
+# Always invokes the signed `python.exe -m ...` launcher so Windows Smart App Control is respected.
+
+param(
+    [switch]$InstallOcr,
+    [switch]$InstallVoice
+)
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -39,6 +45,16 @@ $VenvPython = "$ProjectRoot\.venv\Scripts\python.exe"
 & $VenvPython -m pip install --upgrade pip
 Write-Host "==> Installing LocalDesk core + dev dependencies (M1)..."
 & $VenvPython -m pip install -e ".[windows,dev]"
+
+if ($InstallOcr) {
+    Write-Host "==> Installing optional OCR extra (rapidocr) via python -m pip..."
+    & $VenvPython -m pip install -e ".[ocr]"
+}
+
+if ($InstallVoice) {
+    Write-Host "==> Installing optional Voice extra (pinning av<19 for faster-whisper) via python -m pip..."
+    & $VenvPython -m pip install -e ".[voice]" "av>=11,<19"
+}
 
 Write-Host "==> Running read-only environment inspection..."
 & $VenvPython "$ProjectRoot\scripts\inspect_windows_env.py"
