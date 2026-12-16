@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
-from localdesk.core.config import load_config
+from localdesk.core.config import AppConfig
 from localdesk.core.orchestrator import Orchestrator
 from localdesk.voice.audio_io import MicrophoneRecorder, resample_to_16k
 from localdesk.voice.commands import VoiceControlCommand, match_voice_command
@@ -127,7 +126,7 @@ def test_microphone_recorder_cap_resample_and_abort() -> None:
     assert lo.shape == (1600,)
 
 
-def test_orchestrator_push_to_talk_routes_command_and_stop(tmp_path: Path) -> None:
+def test_orchestrator_push_to_talk_routes_command_and_stop(temp_config: AppConfig) -> None:
     streams: list[_FakeInputStream] = []
 
     def factory(**kwargs: Any) -> _FakeInputStream:
@@ -135,12 +134,10 @@ def test_orchestrator_push_to_talk_routes_command_and_stop(tmp_path: Path) -> No
         streams.append(s)
         return s
 
-    cfg = load_config(data_dir_override=tmp_path)
-    cfg = cfg.model_copy(update={"app": cfg.app.model_copy(update={"platform_adapter": "mock"})})
     stt = MockSTT("Open Notepad and type Hello.")
     tts = MockTTS()
     rec = MicrophoneRecorder(stream_factory=factory)
-    orch = Orchestrator(cfg, stt_engine=stt, tts_engine=tts, mic_recorder=rec)
+    orch = Orchestrator(temp_config, stt_engine=stt, tts_engine=tts, mic_recorder=rec)
     orch.start()
     try:
         orch.set_monitoring(True)

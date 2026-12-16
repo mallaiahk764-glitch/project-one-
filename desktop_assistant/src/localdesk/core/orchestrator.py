@@ -389,7 +389,7 @@ class Orchestrator:
 
     def start_voice_recording(self) -> tuple[bool, str]:
         """Begin in-memory Push-to-Talk capture (stops any active TTS for barge-in)."""
-        if self.stop_controller.is_stopped:
+        if self.stop_controller.is_triggered:
             msg = "Emergency Stop is active. Click 'Reset Stop' before using voice."
             self.event_bus.publish("voice.status", message=msg, recording=False)
             return False, msg
