@@ -18,6 +18,11 @@ names = [
     "mspaint.exe",
     "explorer",
     "explorer.exe",
+    "snippingtool",
+    "photos",
+    "settings",
+    "camera",
+    "clock",
 ]
 
 [privacy_blocklist]

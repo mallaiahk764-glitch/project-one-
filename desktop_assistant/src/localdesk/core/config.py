@@ -55,7 +55,7 @@ class OllamaSettings(BaseModel):
     num_ctx: int = Field(default=4096, ge=512, le=32768)
     keep_alive: str = "5m"
     max_loaded_models: int = Field(default=1, ge=1, le=2)
-    timeout_seconds: float = Field(default=60.0, gt=0, le=600.0)
+    timeout_seconds: float = Field(default=180.0, gt=0, le=600.0)
     allow_cloud_models: bool = False
 
     @field_validator("base_url")

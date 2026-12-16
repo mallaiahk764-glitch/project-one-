@@ -108,3 +108,32 @@ def test_executor_blocks_forged_token(orchestrator: object) -> None:
     action = ProposedAction(action_type="type_text", target="doc", params={"text": "x"})
     with pytest.raises(SecurityError):
         orchestrator.executor.execute(action, forged)
+
+
+def test_builtin_uwp_fast_paths_and_title_verification() -> None:
+    from localdesk.tasks.fast_paths import try_fast_path_plan
+
+    for phrase, expected_app in (
+        ("open photos", "photos"),
+        ("Open Settings.", "settings"),
+        ("open camera", "camera"),
+        ("open clock", "clock"),
+        ("open snipping tool", "snippingtool"),
+    ):
+        plan = try_fast_path_plan(phrase)
+        assert plan is not None
+        assert plan[0].action_type == "open_app"
+        assert plan[0].params["app_id"] == expected_app
+
+    obs = Observation(
+        active_window=WindowInfo(
+            hwnd=123,
+            title="Photos",
+            process_name="ApplicationFrameHost.exe",
+            pid=99,
+            bounds=Rect(left=0, top=0, width=1280, height=720),
+            dpi_scale=1.25,
+        )
+    )
+    assert verify_expectation("window_exists:Photos", obs).verified is True
+    assert verify_expectation("window_exists:Settings", obs).verified is False

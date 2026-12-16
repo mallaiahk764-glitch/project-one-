@@ -32,9 +32,9 @@ class OllamaClient:
         self,
         base_url: str = "http://127.0.0.1:11434",
         *,
-        timeout_seconds: float = 60.0,
+        timeout_seconds: float = 180.0,
         num_ctx: int = 4096,
-        keep_alive: str = "5m",
+        keep_alive: str = "10m",
         allow_cloud_models: bool = False,
     ) -> None:
         if not is_loopback_url(base_url):
@@ -108,6 +108,8 @@ class OllamaClient:
         *,
         images_b64: list[str] | None = None,
         json_mode: bool = False,
+        num_predict: int | None = None,
+        think: bool | None = None,
         stop_check: Callable[[], bool] | None = None,
     ) -> str:
         """Send a chat completion to loopback Ollama. Rejects images on text-only models."""
@@ -125,18 +127,29 @@ class OllamaClient:
             last["images"] = list(images_b64)
             messages[-1] = last
 
+        options: dict[str, Any] = {"num_ctx": self.num_ctx, "temperature": 0.1}
+        if num_predict is not None and num_predict > 0:
+            options["num_predict"] = int(num_predict)
         payload: dict[str, Any] = {
             "model": tag,
             "messages": messages,
             "stream": False,
             "keep_alive": self.keep_alive,
-            "options": {"num_ctx": self.num_ctx, "temperature": 0.1},
+            "options": options,
         }
+        # Disable slow hidden thinking tokens on qwen3/qwen3-vl unless explicitly requested.
+        default_think = False if "qwen3" in tag.lower() else None
+        effective_think = think if think is not None else default_think
+        if effective_think is not None:
+            payload["think"] = effective_think
         if json_mode:
             payload["format"] = "json"
 
         with httpx.Client(timeout=self.timeout_seconds, trust_env=False) as client:
             resp = client.post(f"{self.base_url}/api/chat", json=payload)
+            if resp.status_code == 400 and "think" in payload and "think" in resp.text.lower():
+                payload.pop("think", None)
+                resp = client.post(f"{self.base_url}/api/chat", json=payload)
             resp.raise_for_status()
             data = resp.json()
         message = data.get("message", {}) or {}

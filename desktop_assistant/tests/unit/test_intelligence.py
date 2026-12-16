@@ -36,8 +36,11 @@ class _FakeOllama(OllamaClient):
         *,
         images_b64: list[str] | None = None,
         json_mode: bool = False,
+        num_predict: int | None = None,
+        think: bool | None = None,
         stop_check: object = None,
     ) -> str:
+        del json_mode, num_predict, think, stop_check
         if images_b64 and not self.inspect_capabilities(model).supports_vision:
             raise ValueError("not vision-capable")
         return self._responses.pop(0)

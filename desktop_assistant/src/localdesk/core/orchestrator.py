@@ -476,6 +476,8 @@ class Orchestrator:
                     {"role": "user", "content": f"Question: {question}\n\n{obs_text}"},
                 ],
                 images_b64=[img_b64],
+                num_predict=256,
+                think=False,
                 stop_check=self.stop_controller.check,
             )
         except Exception as exc:

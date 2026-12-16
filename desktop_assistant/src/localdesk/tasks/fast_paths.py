@@ -12,7 +12,9 @@ _OPEN_AND_TYPE_RE = re.compile(
     re.IGNORECASE,
 )
 _OPEN_ONLY_RE = re.compile(
-    r"^\s*(?:please\s+)?(?:open|launch|start)\s+(notepad|calculator|calc|paint|explorer)\s*[.]?\s*$",
+    r"^\s*(?:please\s+)?(?:open|launch|start)\s+"
+    r"(notepad|calculator|calc|paint|explorer|file explorer|files|"
+    r"photos|photo|settings|camera|clock|snipping tool|snip)\s*[.]?\s*$",
     re.IGNORECASE,
 )
 _SEARCH_WEB_RE = re.compile(
@@ -84,6 +86,15 @@ def try_fast_path_plan(goal: str) -> list[ProposedAction] | None:
             "calc": ("calc", "Calculator"),
             "paint": ("mspaint", "mspaint"),
             "explorer": ("explorer", "explorer.exe"),
+            "file explorer": ("explorer", "explorer.exe"),
+            "files": ("explorer", "explorer.exe"),
+            "photos": ("photos", "Photos"),
+            "photo": ("photos", "Photos"),
+            "settings": ("settings", "Settings"),
+            "camera": ("camera", "Camera"),
+            "clock": ("clock", "Clock"),
+            "snipping tool": ("snippingtool", "Snipping"),
+            "snip": ("snippingtool", "Snipping"),
         }
         app_id, proc = app_map[raw_app]
         return [

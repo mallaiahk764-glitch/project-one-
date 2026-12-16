@@ -13,8 +13,8 @@ from localdesk.core.contracts import Observation
 def encode_frame_for_vlm(
     image: Image.Image,
     *,
-    max_edge: int = 1280,
-    jpeg_quality: int = 80,
+    max_edge: int = 768,
+    jpeg_quality: int = 78,
 ) -> str:
     """Resize redacted image (in memory only) and return base64-encoded JPEG string."""
     img = image.convert("RGB")

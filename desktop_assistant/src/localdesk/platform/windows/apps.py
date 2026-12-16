@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 
@@ -18,6 +19,16 @@ ALLOWLIST_MAP: dict[str, str] = {
     "mspaint.exe": "mspaint.exe",
     "explorer": "explorer.exe",
     "explorer.exe": "explorer.exe",
+    "snippingtool": "SnippingTool.exe",
+    "snipping tool": "SnippingTool.exe",
+}
+
+# Strict allowlist of built-in Windows 11 app URIs (never accepts user-supplied paths/URIs).
+ALLOWLIST_URI_MAP: dict[str, str] = {
+    "photos": "ms-photos:",
+    "settings": "ms-settings:",
+    "camera": "microsoft.windows.camera:",
+    "clock": "ms-clock:",
 }
 
 
@@ -26,6 +37,19 @@ class WindowsAppLauncher:
 
     def launch_allowlisted(self, app_id: str) -> bool:
         key = app_id.strip().lower()
+        uri = ALLOWLIST_URI_MAP.get(key)
+        if uri is not None:
+            startfile = getattr(os, "startfile", None)
+            if startfile is None:
+                log.warning("os.startfile unavailable for %s", uri)
+                return False
+            try:
+                startfile(uri)
+                return True
+            except OSError as exc:
+                log.warning("Failed to launch URI %s: %s", uri, exc)
+                return False
+
         exe = ALLOWLIST_MAP.get(key)
         if exe is None:
             log.warning("Refused launch of non-allowlisted app_id=%r", app_id)

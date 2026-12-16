@@ -13,9 +13,9 @@ base_url = "http://127.0.0.1:11434"  # Loopback ONLY enforced in code
 active_model = "qwen3-vl:2b"         # Unified text+vision default for 16 GB RAM
 vision_model = "qwen3-vl:2b"
 num_ctx = 4096                       # Hard cap protects 16 GB RAM
-keep_alive = "5m"
+keep_alive = "10m"
 max_loaded_models = 1
-timeout_seconds = 60.0
+timeout_seconds = 180.0
 allow_cloud_models = false           # Local-first policy: reject ':cloud' tags
 
 [memory_budget]

@@ -45,14 +45,19 @@ def verify_expectation(
     needle = value.strip()
 
     if kind == "window_exists":
+        low = needle.lower()
         if platform is not None:
             wins = platform.window.list_windows()
-            match = [w for w in wins if needle.lower() in w.process_name.lower()]
+            match = [
+                w for w in wins if low in w.process_name.lower() or low in w.title.lower()
+            ]
             if match:
                 return VerificationOutcome(True, f"Window found: {match[0].title!r}")
-        if obs.active_window and needle.lower() in obs.active_window.process_name.lower():
+        if obs.active_window and (
+            low in obs.active_window.process_name.lower() or low in obs.active_window.title.lower()
+        ):
             return VerificationOutcome(True, f"Active window matches {needle!r}")
-        return VerificationOutcome(False, f"No window matching process {needle!r} found.")
+        return VerificationOutcome(False, f"No window matching process or title {needle!r} found.")
 
     if kind == "foreground_process":
         if obs.active_window and needle.lower() in obs.active_window.process_name.lower():
