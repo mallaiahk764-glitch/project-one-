@@ -1,12 +1,26 @@
-"""Local TTS port: Kokoro-82M (Apache-2.0) primary, eSpeak NG CLI fallback, cancellable."""
+"""Local TTS ports: Kokoro-82M, eSpeak NG CLI, and built-in Windows Speech (SAPI)."""
 
 from __future__ import annotations
 
 import importlib.util
 import shutil
 import subprocess
+import sys
 import threading
 from typing import Protocol
+
+_CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+_WIN_SAPI_SPEAK_SCRIPT = (
+    "$ErrorActionPreference = 'Stop'; "
+    "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; "
+    "$txt = [Console]::In.ReadToEnd(); "
+    "if (-not $txt -or -not $txt.Trim()) { exit 0 }; "
+    "Add-Type -AssemblyName System.Speech; "
+    "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+    "$synth.Speak($txt); "
+    "$synth.Dispose()"
+)
 
 
 class TTSPort(Protocol):
@@ -55,6 +69,72 @@ class EspeakNGFallbackTTS:
                 stderr=subprocess.DEVNULL,
             )
             proc = self._proc
+        rc = proc.wait()
+        with self._lock:
+            if self._proc is proc:
+                self._proc = None
+        return rc == 0
+
+    def stop(self) -> None:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                self._proc.terminate()
+            self._proc = None
+
+
+class WindowsSapiTTS:
+    """Built-in Windows 11 System.Speech synthesizer (Microsoft-signed, text via stdin)."""
+
+    def __init__(
+        self,
+        *,
+        powershell_path: str | None = None,
+        platform_override: str | None = None,
+    ) -> None:
+        self._powershell_path = powershell_path
+        self._platform = platform_override if platform_override is not None else sys.platform
+        self._lock = threading.RLock()
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    @property
+    def name(self) -> str:
+        return "windows-sapi-tts"
+
+    def _powershell(self) -> str | None:
+        if self._powershell_path:
+            return self._powershell_path
+        return shutil.which("powershell.exe") or shutil.which("powershell")
+
+    def is_available(self) -> tuple[bool, str]:
+        if self._platform != "win32":
+            return False, "Windows Speech TTS is only available on Windows."
+        if not self._powershell():
+            return False, "powershell.exe not found on PATH."
+        return True, "Windows Speech TTS (SAPI) ready."
+
+    def speak(self, text: str) -> bool:
+        clean = text.strip()
+        ps_exe = self._powershell()
+        if not clean or not ps_exe or self._platform != "win32":
+            return False
+        self.stop()
+        with self._lock:
+            self._proc = subprocess.Popen(  # noqa: S603
+                [ps_exe, "-NoProfile", "-NonInteractive", "-Command", _WIN_SAPI_SPEAK_SCRIPT],
+                shell=False,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+            proc = self._proc
+        try:
+            if proc.stdin is not None:
+                proc.stdin.write(clean.encode("utf-8"))
+                proc.stdin.close()
+        except Exception:
+            self.stop()
+            return False
         rc = proc.wait()
         with self._lock:
             if self._proc is proc:

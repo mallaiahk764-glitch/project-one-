@@ -14,8 +14,8 @@ from localdesk.core.orchestrator import Orchestrator
 from localdesk.voice.audio_io import MicrophoneRecorder, resample_to_16k
 from localdesk.voice.commands import VoiceControlCommand, match_voice_command
 from localdesk.voice.controller import VoiceController
-from localdesk.voice.stt import MockSTT
-from localdesk.voice.tts import MockTTS
+from localdesk.voice.stt import MockSTT, WindowsSapiSTT, pcm_float32_to_int16_bytes
+from localdesk.voice.tts import MockTTS, WindowsSapiTTS
 from localdesk.voice.vad import EnergyVAD
 
 
@@ -169,3 +169,19 @@ def test_orchestrator_push_to_talk_routes_command_and_stop(tmp_path: Path) -> No
         assert orch.state.emergency_stop is True
     finally:
         orch.shutdown()
+
+
+def test_windows_sapi_pcm_conversion_and_platform_guard() -> None:
+    arr = np.array([-1.5, -1.0, 0.0, 1.0, 1.5], dtype=np.float32)
+    raw = pcm_float32_to_int16_bytes(arr)
+    decoded = np.frombuffer(raw, dtype="<i2")
+    assert decoded.tolist() == [-32767, -32767, 0, 32767, 32767]
+
+    stt_linux = WindowsSapiSTT(platform_override="linux")
+    ok, msg = stt_linux.is_available()
+    assert ok is False and "Windows" in msg
+
+    tts_linux = WindowsSapiTTS(platform_override="linux")
+    ok_tts, msg_tts = tts_linux.is_available()
+    assert ok_tts is False and "Windows" in msg_tts
+    assert tts_linux.speak("hello") is False

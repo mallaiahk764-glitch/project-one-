@@ -47,8 +47,9 @@ from localdesk.vision.vlm import encode_frame_for_vlm, format_untrusted_observat
 from localdesk.voice.audio_io import MicrophoneRecorder, sounddevice_status
 from localdesk.voice.commands import VoiceControlCommand
 from localdesk.voice.controller import VoiceController
-from localdesk.voice.stt import FasterWhisperSTT, STTPort
-from localdesk.voice.tts import EspeakNGFallbackTTS, KokoroTTS, TTSPort
+from localdesk.voice.stt import FasterWhisperSTT, STTPort, WindowsSapiSTT
+from localdesk.voice.tts import EspeakNGFallbackTTS, KokoroTTS, TTSPort, WindowsSapiTTS
+from localdesk.voice.vad import EnergyVAD
 
 log = logging.getLogger(__name__)
 
@@ -154,8 +155,26 @@ class Orchestrator:
             max_steps=config.memory_budget.max_task_steps,
         )
 
-        # Voice (lazy-loaded; push-to-talk only)
-        chosen_stt: STTPort = stt_engine or FasterWhisperSTT(config.voice.stt_model)
+        # Voice (lazy-loaded; push-to-talk only; auto-fallback to built-in Windows SAPI)
+        if stt_engine is not None:
+            chosen_stt: STTPort = stt_engine
+        else:
+            whisper = FasterWhisperSTT(config.voice.stt_model)
+            whisper_ok, whisper_detail = whisper.is_available()
+            if whisper_ok:
+                chosen_stt = whisper
+            else:
+                sapi = WindowsSapiSTT()
+                sapi_ok, sapi_detail = sapi.is_available()
+                if sapi_ok:
+                    log.info(
+                        "Using built-in Windows Speech STT (faster-whisper unavailable: %s)",
+                        whisper_detail,
+                    )
+                    chosen_stt = sapi
+                else:
+                    log.info("No local STT active (%s; %s)", whisper_detail, sapi_detail)
+                    chosen_stt = whisper
         if tts_engine is not None:
             chosen_tts: TTSPort = tts_engine
         elif config.voice.tts_engine == "espeak-ng":
@@ -165,15 +184,19 @@ class Orchestrator:
         self.mic_recorder = mic_recorder or MicrophoneRecorder()
         self.speak_replies_enabled = False
         self._fallback_tts = EspeakNGFallbackTTS(config.voice.espeak_path)
+        self._sapi_tts = WindowsSapiTTS()
         self.voice = VoiceController(
             chosen_stt,
             chosen_tts,
+            vad=EnergyVAD(threshold_rms=0.005),
             on_stop=self.emergency_stop,
             on_pause=self.pause,
             on_resume=self.resume,
         )
         self.stop_controller.register_abort_callback(self.mic_recorder.abort)
         self.stop_controller.register_abort_callback(self.voice.stop_speaking)
+        self.stop_controller.register_abort_callback(self._fallback_tts.stop)
+        self.stop_controller.register_abort_callback(self._sapi_tts.stop)
 
         self._started = False
         self._last_health: HealthSnapshot | None = None
@@ -263,6 +286,10 @@ class Orchestrator:
             _, mock_detail = self.platform.audio.status()
             if self.platform.name.startswith("mock"):
                 audio_detail = mock_detail
+        else:
+            stt_ok, stt_detail = self.voice.stt.is_available()
+            tag = "STT ready" if stt_ok else "STT unavailable"
+            audio_detail = f"{audio_detail} | {tag}: {stt_detail}"
         ocr_ok, ocr_detail = self.ocr.is_available()
         snap = collect_health(
             self.config,
@@ -336,6 +363,7 @@ class Orchestrator:
         if not self.speak_replies_enabled:
             self.voice.stop_speaking()
             self._fallback_tts.stop()
+            self._sapi_tts.stop()
 
     def _maybe_speak_reply(self, text: str) -> None:
         if not self.speak_replies_enabled or not text.strip():
@@ -350,6 +378,10 @@ class Orchestrator:
                 fb_ok, _fb_detail = self._fallback_tts.is_available()
                 if fb_ok:
                     self._fallback_tts.speak(text)
+                    return
+                sapi_ok, _sapi_detail = self._sapi_tts.is_available()
+                if sapi_ok:
+                    self._sapi_tts.speak(text)
             except Exception as exc:
                 log.warning("TTS reply skipped: %s", exc)
 
@@ -363,10 +395,18 @@ class Orchestrator:
             return False, msg
         stt_ok, stt_detail = self.voice.stt.is_available()
         if not stt_ok:
-            self.event_bus.publish("voice.status", message=stt_detail, recording=False)
-            return False, stt_detail
+            # Retry built-in Windows Speech if primary became unavailable later
+            sapi = WindowsSapiSTT()
+            sapi_ok, sapi_detail = sapi.is_available()
+            if sapi_ok:
+                self.voice.stt = sapi
+                stt_ok, stt_detail = True, sapi_detail
+            else:
+                self.event_bus.publish("voice.status", message=stt_detail, recording=False)
+                return False, stt_detail
         self.voice.stop_speaking()
         self._fallback_tts.stop()
+        self._sapi_tts.stop()
         try:
             self.mic_recorder.start()
         except Exception as exc:
@@ -593,6 +633,7 @@ class Orchestrator:
             self.mic_recorder.abort()
             self.voice.stop_speaking()
             self._fallback_tts.stop()
+            self._sapi_tts.stop()
             self.platform.audio.stop_playback()
             self.platform.input.release_all_modifiers()
             self.privacy.wipe_directory(self.dirs["tmp"])
