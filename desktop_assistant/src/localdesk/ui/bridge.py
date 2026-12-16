@@ -17,6 +17,7 @@ class EventBridge(QObject):
     chat_reply = Signal(str, str)
     task_step = Signal(dict)
     task_status = Signal(dict)
+    voice_status = Signal(str, bool)
 
     def __init__(self, event_bus: EventBus, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -28,6 +29,7 @@ class EventBridge(QObject):
             event_bus.subscribe("chat.reply", self._on_chat_reply),
             event_bus.subscribe("task.step", self._on_task_step),
             event_bus.subscribe("task.status", self._on_task_status),
+            event_bus.subscribe("voice.status", self._on_voice_status),
         ]
 
     def _on_state(self, event: AppEvent) -> None:
@@ -57,6 +59,12 @@ class EventBridge(QObject):
 
     def _on_task_status(self, event: AppEvent) -> None:
         self.task_status.emit(dict(event.payload))
+
+    def _on_voice_status(self, event: AppEvent) -> None:
+        self.voice_status.emit(
+            str(event.payload.get("message", "")),
+            bool(event.payload.get("recording", False)),
+        )
 
     def close(self) -> None:
         for unsub in self._unsubs:

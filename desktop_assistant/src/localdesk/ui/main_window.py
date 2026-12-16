@@ -81,6 +81,7 @@ class MainWindow(QMainWindow):
         self.bridge.chat_reply.connect(self._on_chat_reply)
         self.bridge.task_step.connect(self._on_task_step)
         self.bridge.task_status.connect(self._on_task_status)
+        self.bridge.voice_status.connect(self.chat_panel_voice_status)
 
         self._approval_broker = _ApprovalBroker(self)
         self.orchestrator.set_approval_callback(self._approval_broker.ask_blocking)
@@ -153,6 +154,8 @@ class MainWindow(QMainWindow):
         self.chat_panel = ChatPanel(
             on_submit_command=self._submit_command_async,
             on_stop_tts=self.orchestrator.voice.stop_speaking,
+            on_toggle_voice=self._toggle_voice_async,
+            on_toggle_speak_replies=self.orchestrator.set_speak_replies,
         )
         self.tasks_panel = TaskProgressPanel(
             on_resume_interrupted=self._resume_interrupted_async,
@@ -225,6 +228,22 @@ class MainWindow(QMainWindow):
             daemon=True,
         )
         worker.start()
+
+    def _toggle_voice_async(self) -> None:
+        if self.orchestrator.mic_recorder.is_recording:
+            self.tasks_panel.reset_steps()
+            worker = threading.Thread(
+                target=self.orchestrator.stop_voice_recording_and_submit,
+                name="voice-worker",
+                daemon=True,
+            )
+            worker.start()
+        else:
+            self.orchestrator.start_voice_recording()
+
+    def chat_panel_voice_status(self, message: str, recording: bool) -> None:
+        if hasattr(self, "chat_panel"):
+            self.chat_panel.set_voice_status(message, recording)
 
     def _resume_interrupted_async(self, entry: dict[str, Any]) -> None:
         worker = threading.Thread(
@@ -304,6 +323,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         self._preview_timer.stop()
+        self.orchestrator.mic_recorder.abort()
         self.orchestrator.set_approval_callback(None)
         self.bridge.close()
         self.tray.hide()

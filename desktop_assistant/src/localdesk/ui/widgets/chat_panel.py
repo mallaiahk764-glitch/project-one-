@@ -1,10 +1,11 @@
-"""Live Chat & Command panel paired with push-to-talk VoiceBar."""
+"""Live Chat & Command panel paired with in-memory Push-to-Talk voice controls."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
 from PySide6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -20,11 +21,16 @@ class ChatPanel(QWidget):
         self,
         on_submit_command: Callable[[str], None],
         on_stop_tts: Callable[[], None],
+        on_toggle_voice: Callable[[], None] | None = None,
+        on_toggle_speak_replies: Callable[[bool], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._on_submit = on_submit_command
         self._on_stop_tts = on_stop_tts
+        self._on_toggle_voice = on_toggle_voice
+        self._on_toggle_speak_replies = on_toggle_speak_replies
+        self._voice_recording = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
@@ -44,7 +50,7 @@ class ChatPanel(QWidget):
         self.transcript = QTextEdit()
         self.transcript.setReadOnly(True)
         self.transcript.setPlaceholderText(
-            "Enable Monitoring in the header, then enter a command like:\n"
+            "Enable Monitoring in the header, then type or speak a command like:\n"
             "• Open Notepad and type Hello.\n"
             "• Open Calculator\n"
             "• Search the web for Python 3.12 release notes\n"
@@ -59,19 +65,33 @@ class ChatPanel(QWidget):
         self.send_btn = QPushButton("Send Command")
         self.send_btn.setObjectName("primaryBtn")
         self.send_btn.clicked.connect(self._send_current)
+
+        self.voice_btn = QPushButton("Start Voice")
+        self.voice_btn.setToolTip(
+            "Click to record in-memory English speech (max 30s), click again to send."
+        )
+        self.voice_btn.setEnabled(on_toggle_voice is not None)
+        self.voice_btn.clicked.connect(self._handle_voice_click)
+
         self.voice_note_btn = QPushButton("Stop Speech")
         self.voice_note_btn.clicked.connect(self._on_stop_tts)
         input_row.addWidget(self.input_box, stretch=1)
         input_row.addWidget(self.send_btn)
+        input_row.addWidget(self.voice_btn)
         input_row.addWidget(self.voice_note_btn)
         layout.addLayout(input_row)
 
+        voice_row = QHBoxLayout()
         self.voice_status = QLabel(
-            "Voice (Push-to-Talk, English): install optional extra .[voice] "
-            "for local faster-whisper + Kokoro/eSpeak NG."
+            "Voice (Push-to-Talk, English, in-memory only): click 'Start Voice' to speak."
         )
         self.voice_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
-        layout.addWidget(self.voice_status)
+        self.speak_replies_chk = QCheckBox("Speak Replies")
+        self.speak_replies_chk.setToolTip("Read replies aloud locally via Kokoro or eSpeak NG.")
+        self.speak_replies_chk.toggled.connect(self._handle_speak_toggle)
+        voice_row.addWidget(self.voice_status, stretch=1)
+        voice_row.addWidget(self.speak_replies_chk)
+        layout.addLayout(voice_row)
 
     def _fill_and_send(self, sample: str) -> None:
         self.input_box.setText(sample)
@@ -84,6 +104,28 @@ class ChatPanel(QWidget):
         self.input_box.clear()
         self.append_message("user", text)
         self._on_submit(text)
+
+    def _handle_voice_click(self) -> None:
+        if self._on_toggle_voice is not None:
+            self._on_toggle_voice()
+
+    def _handle_speak_toggle(self, checked: bool) -> None:
+        if self._on_toggle_speak_replies is not None:
+            self._on_toggle_speak_replies(bool(checked))
+
+    def set_voice_status(self, message: str, recording: bool) -> None:
+        self._voice_recording = recording
+        self.voice_status.setText(message)
+        if recording:
+            self.voice_btn.setText("Stop & Send")
+            self.voice_btn.setStyleSheet(
+                "background-color: #b91c1c; color: #ffffff; font-weight: 700;"
+            )
+            self.voice_status.setStyleSheet("color: #fca5a5; font-size: 11px; font-weight: 600;")
+        else:
+            self.voice_btn.setText("Start Voice")
+            self.voice_btn.setStyleSheet("")
+            self.voice_status.setStyleSheet("color: #94a3b8; font-size: 11px;")
 
     def append_message(self, role: str, text: str) -> None:
         prefix = "YOU" if role == "user" else "LOCALDESK"

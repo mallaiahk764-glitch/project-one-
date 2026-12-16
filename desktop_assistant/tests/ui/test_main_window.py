@@ -45,4 +45,13 @@ def test_main_window_monitoring_and_emergency_stop(
     ok, count, err = win.history.verify_chain()
     assert ok is True and count >= 5 and err is None
     assert "VERIFIED OK" in win.history.chain_status.text()
+
+    # Push-to-Talk voice controls are wired in Chat & Voice
+    assert win.chat_panel.voice_btn.text() == "Start Voice"
+    assert win.chat_panel.voice_btn.isEnabled() is True
+    win.chat_panel.set_voice_status("Listening...", True)
+    assert win.chat_panel.voice_btn.text() == "Stop & Send"
+    win.chat_panel.set_voice_status("Idle", False)
+    assert win.chat_panel.voice_btn.text() == "Start Voice"
+    assert win.chat_panel.speak_replies_chk.isChecked() is False
     win.close()

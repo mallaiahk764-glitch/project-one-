@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +44,8 @@ from localdesk.vision.manager import ObservationBundle, ObservationManager
 from localdesk.vision.ocr import OCRPort, RapidOCREngine
 from localdesk.vision.redactor import FrameRedactor
 from localdesk.vision.vlm import encode_frame_for_vlm, format_untrusted_observation
-from localdesk.voice.audio_io import sounddevice_status
+from localdesk.voice.audio_io import MicrophoneRecorder, sounddevice_status
+from localdesk.voice.commands import VoiceControlCommand
 from localdesk.voice.controller import VoiceController
 from localdesk.voice.stt import FasterWhisperSTT, STTPort
 from localdesk.voice.tts import EspeakNGFallbackTTS, KokoroTTS, TTSPort
@@ -61,6 +63,7 @@ class Orchestrator:
         ocr_engine: OCRPort | None = None,
         stt_engine: STTPort | None = None,
         tts_engine: TTSPort | None = None,
+        mic_recorder: MicrophoneRecorder | None = None,
         ollama_client: OllamaClient | None = None,
         approval_callback: ApprovalCallback | None = None,
     ) -> None:
@@ -159,6 +162,9 @@ class Orchestrator:
             chosen_tts = EspeakNGFallbackTTS(config.voice.espeak_path)
         else:
             chosen_tts = KokoroTTS()
+        self.mic_recorder = mic_recorder or MicrophoneRecorder()
+        self.speak_replies_enabled = False
+        self._fallback_tts = EspeakNGFallbackTTS(config.voice.espeak_path)
         self.voice = VoiceController(
             chosen_stt,
             chosen_tts,
@@ -166,6 +172,7 @@ class Orchestrator:
             on_pause=self.pause,
             on_resume=self.resume,
         )
+        self.stop_controller.register_abort_callback(self.mic_recorder.abort)
         self.stop_controller.register_abort_callback(self.voice.stop_speaking)
 
         self._started = False
@@ -306,6 +313,7 @@ class Orchestrator:
             self.message_repo.append("assistant", answer)
             self.working_memory.add_turn("assistant", answer)
             self.event_bus.publish("chat.reply", role="assistant", content=answer)
+            self._maybe_speak_reply(answer)
             return TaskReport(
                 task_id=self.task_repo.create(clean, status=TaskStatus.COMPLETED.value),
                 goal=clean,
@@ -320,7 +328,97 @@ class Orchestrator:
         self.event_bus.publish(
             "chat.reply", role="assistant", content=report.summary, task_id=report.task_id
         )
+        self._maybe_speak_reply(report.summary)
         return report
+
+    def set_speak_replies(self, enabled: bool) -> None:
+        self.speak_replies_enabled = bool(enabled)
+        if not self.speak_replies_enabled:
+            self.voice.stop_speaking()
+            self._fallback_tts.stop()
+
+    def _maybe_speak_reply(self, text: str) -> None:
+        if not self.speak_replies_enabled or not text.strip():
+            return
+
+        def _speak() -> None:
+            try:
+                ok, _detail = self.voice.tts.is_available()
+                if ok:
+                    self.voice.speak(text)
+                    return
+                fb_ok, _fb_detail = self._fallback_tts.is_available()
+                if fb_ok:
+                    self._fallback_tts.speak(text)
+            except Exception as exc:
+                log.warning("TTS reply skipped: %s", exc)
+
+        threading.Thread(target=_speak, name="tts-worker", daemon=True).start()
+
+    def start_voice_recording(self) -> tuple[bool, str]:
+        """Begin in-memory Push-to-Talk capture (stops any active TTS for barge-in)."""
+        if self.stop_controller.is_stopped:
+            msg = "Emergency Stop is active. Click 'Reset Stop' before using voice."
+            self.event_bus.publish("voice.status", message=msg, recording=False)
+            return False, msg
+        stt_ok, stt_detail = self.voice.stt.is_available()
+        if not stt_ok:
+            self.event_bus.publish("voice.status", message=stt_detail, recording=False)
+            return False, stt_detail
+        self.voice.stop_speaking()
+        self._fallback_tts.stop()
+        try:
+            self.mic_recorder.start()
+        except Exception as exc:
+            msg = f"Microphone unavailable: {exc}"
+            self.event_bus.publish("voice.status", message=msg, recording=False)
+            return False, msg
+        msg = "Listening (in-memory only, max 30s)... Click 'Stop & Send' when done."
+        self.event_bus.publish("voice.status", message=msg, recording=True)
+        return True, msg
+
+    def stop_voice_recording_and_submit(self) -> tuple[str, VoiceControlCommand]:
+        """Stop capture, transcribe locally with STT, and route control/task commands."""
+        if not self.mic_recorder.is_recording:
+            return "", VoiceControlCommand.NONE
+        try:
+            pcm = self.mic_recorder.stop()
+        except Exception as exc:
+            msg = f"Voice capture failed: {exc}"
+            self.event_bus.publish("voice.status", message=msg, recording=False)
+            return "", VoiceControlCommand.NONE
+        if pcm.size == 0:
+            msg = "No audio captured. Click 'Start Voice' and speak clearly."
+            self.event_bus.publish("voice.status", message=msg, recording=False)
+            return "", VoiceControlCommand.NONE
+        self.event_bus.publish(
+            "voice.status",
+            message="Transcribing locally (in-memory only)...",
+            recording=False,
+        )
+        try:
+            transcript, cmd = self.voice.handle_audio_buffer(pcm, language="en")
+        except Exception as exc:
+            msg = f"Voice transcription failed: {exc}"
+            self.event_bus.publish("voice.status", message=msg, recording=False)
+            return "", VoiceControlCommand.NONE
+        if not transcript:
+            msg = "No speech detected (VAD). Try speaking closer to the microphone."
+            self.event_bus.publish("voice.status", message=msg, recording=False)
+            return "", VoiceControlCommand.NONE
+        self.event_bus.publish("chat.reply", role="user", content=f"[VOICE] {transcript}")
+        if cmd != VoiceControlCommand.NONE:
+            msg = f"Voice control executed: {cmd.value.upper()} ('{transcript}')"
+            self.event_bus.publish("voice.status", message=msg, recording=False)
+            self.event_bus.publish("chat.reply", role="assistant", content=msg)
+            return transcript, cmd
+        self.event_bus.publish(
+            "voice.status",
+            message=f"Heard: {transcript}",
+            recording=False,
+        )
+        self.submit_command(transcript)
+        return transcript, VoiceControlCommand.NONE
 
     def answer_screen_question(self, question: str) -> str:
         """Answer a read-only question about the active screen using UIA+OCR (+ optional VLM)."""
@@ -392,6 +490,11 @@ class Orchestrator:
 
     def emergency_stop(self, reason: str = "gui_button") -> AppStateSnapshot:
         self.stop_controller.trigger(reason=reason)
+        self.event_bus.publish(
+            "voice.status",
+            message="Voice stopped by Emergency Stop.",
+            recording=False,
+        )
         snap = self.state.snapshot()
         self.audit.record(
             "emergency_stop.triggered",
@@ -487,7 +590,9 @@ class Orchestrator:
         try:
             self.observer.clear()
             self.platform.hotkey.unregister()
+            self.mic_recorder.abort()
             self.voice.stop_speaking()
+            self._fallback_tts.stop()
             self.platform.audio.stop_playback()
             self.platform.input.release_all_modifiers()
             self.privacy.wipe_directory(self.dirs["tmp"])

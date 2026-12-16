@@ -1,15 +1,54 @@
-"""Unit tests for M5 voice subsystem: command guards, VAD, barge-in & PyAV guard."""
+"""Unit tests for M5 voice subsystem: command guards, VAD, barge-in & Push-to-Talk."""
 
 from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
+from localdesk.core.config import load_config
+from localdesk.core.orchestrator import Orchestrator
+from localdesk.voice.audio_io import MicrophoneRecorder, resample_to_16k
 from localdesk.voice.commands import VoiceControlCommand, match_voice_command
 from localdesk.voice.controller import VoiceController
 from localdesk.voice.stt import MockSTT
 from localdesk.voice.tts import MockTTS
 from localdesk.voice.vad import EnergyVAD
+
+
+class _FakeInputStream:
+    """In-memory fake sounddevice.InputStream for headless tests."""
+
+    def __init__(
+        self,
+        *,
+        samplerate: int,
+        channels: int,
+        dtype: str,
+        callback: Callable[[np.ndarray, int, object, object], None],
+    ) -> None:
+        self.samplerate = samplerate
+        self.channels = channels
+        self.dtype = dtype
+        self.callback = callback
+        self.started = False
+        self.stopped = False
+        self.closed = False
+
+    def start(self) -> None:
+        self.started = True
+
+    def emit(self, chunk: np.ndarray) -> None:
+        self.callback(chunk, len(chunk), None, None)
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def close(self) -> None:
+        self.closed = True
 
 
 @pytest.mark.parametrize(
@@ -54,3 +93,79 @@ def test_voice_controller_intercepts_stop_and_barge_in() -> None:
     t2, c2 = vc.handle_audio_buffer(silent)
     assert t2 == "" and c2 == VoiceControlCommand.NONE
     assert stt.calls == 1
+
+
+def test_microphone_recorder_cap_resample_and_abort() -> None:
+    streams: list[_FakeInputStream] = []
+
+    def factory(**kwargs: Any) -> _FakeInputStream:
+        s = _FakeInputStream(**kwargs)
+        streams.append(s)
+        return s
+
+    rec = MicrophoneRecorder(sample_rate=16000, max_seconds=1.0, stream_factory=factory)
+    assert rec.is_recording is False
+    rec.start()
+    assert rec.is_recording is True
+    streams[-1].emit(np.full((12000, 1), 0.25, dtype=np.float32))
+    streams[-1].emit(np.full((10000, 1), 0.25, dtype=np.float32))
+    pcm = rec.stop()
+    assert rec.is_recording is False
+    assert pcm.shape == (16000,)  # Capped at 1.0s
+    assert streams[-1].stopped is True and streams[-1].closed is True
+
+    # Abort drops in-memory audio immediately
+    rec.start()
+    streams[-1].emit(np.full((4000, 1), 0.25, dtype=np.float32))
+    rec.abort()
+    assert rec.is_recording is False
+    assert rec.stop().size == 0
+
+    # Resample helper converts 48 kHz -> 16 kHz cleanly
+    hi = np.linspace(-0.5, 0.5, 4800, dtype=np.float32)
+    lo = resample_to_16k(hi, 48000)
+    assert lo.shape == (1600,)
+
+
+def test_orchestrator_push_to_talk_routes_command_and_stop(tmp_path: Path) -> None:
+    streams: list[_FakeInputStream] = []
+
+    def factory(**kwargs: Any) -> _FakeInputStream:
+        s = _FakeInputStream(**kwargs)
+        streams.append(s)
+        return s
+
+    cfg = load_config(data_dir_override=tmp_path)
+    cfg = cfg.model_copy(update={"app": cfg.app.model_copy(update={"platform_adapter": "mock"})})
+    stt = MockSTT("Open Notepad and type Hello.")
+    tts = MockTTS()
+    rec = MicrophoneRecorder(stream_factory=factory)
+    orch = Orchestrator(cfg, stt_engine=stt, tts_engine=tts, mic_recorder=rec)
+    orch.start()
+    try:
+        orch.set_monitoring(True)
+        ok, _msg = orch.start_voice_recording()
+        assert ok is True and rec.is_recording is True
+        streams[-1].emit(np.full((4800, 1), 0.2, dtype=np.float32))
+        transcript, cmd = orch.stop_voice_recording_and_submit()
+        assert transcript == "Open Notepad and type Hello."
+        assert cmd == VoiceControlCommand.NONE
+        assert stt.calls == 1
+
+        # Emergency stop aborts active microphone capture immediately
+        ok2, _msg2 = orch.start_voice_recording()
+        assert ok2 is True and rec.is_recording is True
+        orch.emergency_stop("test_abort")
+        assert rec.is_recording is False
+        assert streams[-1].closed is True
+
+        # Voice stop command works once reset
+        orch.reset_emergency_stop()
+        stt.canned_transcript = "stop"
+        assert orch.start_voice_recording()[0] is True
+        streams[-1].emit(np.full((4800, 1), 0.2, dtype=np.float32))
+        t_stop, c_stop = orch.stop_voice_recording_and_submit()
+        assert t_stop == "stop" and c_stop == VoiceControlCommand.STOP
+        assert orch.state.emergency_stop is True
+    finally:
+        orch.shutdown()
