@@ -109,6 +109,16 @@ def main() -> int:
     pcm_bytes = prepare_pcm_for_sapi(pcm_16k)
     print("A) Command-only grammar:", _run_compare("cmd_only", pcm_bytes))
     print("B) Command + Dictation :", _run_compare("cmd_and_dict", pcm_bytes))
+
+    from localdesk.voice.stt import OnnxAsrSTT
+
+    onnx_stt = OnnxAsrSTT("whisper-base", quantization="int8")
+    ok, msg = onnx_stt.is_available()
+    if ok:
+        print("C) ONNX ASR (whisper-base int8):", repr(onnx_stt.transcribe(pcm_16k)))
+        onnx_stt.close()
+    else:
+        print("C) ONNX ASR unavailable:", msg)
     return 0
 
 

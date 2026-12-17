@@ -210,3 +210,29 @@ def test_audio_normalization_and_filler_voice_commands() -> None:
     assert match_voice_command("Ok resume please") == VoiceControlCommand.RESUME
     assert match_voice_command("Hey don't stop") == VoiceControlCommand.NONE
 
+
+def test_onnx_asr_stt_wrapper_with_mock_loader() -> None:
+    from localdesk.voice.stt import OnnxAsrSTT
+
+    calls: list[tuple[int, int, str]] = []
+
+    class _FakeOnnxModel:
+        def recognize(self, waveform: np.ndarray, *, sample_rate: int, language: str) -> str:
+            calls.append((waveform.size, sample_rate, language))
+            return "Open Notepad."
+
+    stt = OnnxAsrSTT(
+        "whisper-base",
+        quantization="int8",
+        model_loader=_FakeOnnxModel,
+    )
+    ok, msg = stt.is_available()
+    assert ok is True and "whisper-base" in msg
+    assert stt.name == "onnx-asr:whisper-base:int8"
+    audio = np.full(1600, 0.05, dtype=np.float32)
+    audio[::2] = -0.05
+    assert stt.transcribe(audio, language="en") == "Open Notepad."
+    assert calls == [(1600, 16000, "en")]
+    stt.close()
+    assert stt._model is None
+

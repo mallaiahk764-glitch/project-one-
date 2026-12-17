@@ -38,6 +38,12 @@ voice = [
     "av>=11,<19",
     "kokoro>=0.9.4",
 ]
+voice-onnx = [
+    "sounddevice>=0.5,<1",
+    "onnxruntime==1.23.2",
+    "onnx-asr==0.13.0",
+    "huggingface-hub>=0.28",
+]
 browser = [
     "playwright>=1.50,<2",
 ]

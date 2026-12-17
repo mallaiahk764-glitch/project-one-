@@ -51,7 +51,13 @@ from localdesk.vision.vlm import encode_frame_for_vlm, format_untrusted_observat
 from localdesk.voice.audio_io import MicrophoneRecorder, sounddevice_status
 from localdesk.voice.commands import VoiceControlCommand
 from localdesk.voice.controller import VoiceController
-from localdesk.voice.stt import FasterWhisperSTT, STTPort, WindowsSapiSTT, pcm_stats
+from localdesk.voice.stt import (
+    FasterWhisperSTT,
+    OnnxAsrSTT,
+    STTPort,
+    WindowsSapiSTT,
+    pcm_stats,
+)
 from localdesk.voice.tts import EspeakNGFallbackTTS, KokoroTTS, TTSPort, WindowsSapiTTS
 from localdesk.voice.vad import EnergyVAD
 
@@ -190,26 +196,38 @@ class Orchestrator:
             max_steps=config.memory_budget.max_task_steps,
         )
 
-        # Voice (lazy-loaded; push-to-talk only; auto-fallback to built-in Windows SAPI)
+        # Voice (push-to-talk only; prefer offline onnx-asr -> faster-whisper -> Windows SAPI)
         if stt_engine is not None:
             chosen_stt: STTPort = stt_engine
         else:
-            whisper = FasterWhisperSTT(config.voice.stt_model)
-            whisper_ok, whisper_detail = whisper.is_available()
-            if whisper_ok:
-                chosen_stt = whisper
+            onnx_stt = OnnxAsrSTT("whisper-base", quantization="int8")
+            onnx_ok, onnx_detail = onnx_stt.is_available()
+            if onnx_ok:
+                log.info("Using offline ONNX ASR STT: %s", onnx_detail)
+                chosen_stt = onnx_stt
             else:
-                sapi = WindowsSapiSTT()
-                sapi_ok, sapi_detail = sapi.is_available()
-                if sapi_ok:
-                    log.info(
-                        "Using built-in Windows Speech STT (faster-whisper unavailable: %s)",
-                        whisper_detail,
-                    )
-                    chosen_stt = sapi
-                else:
-                    log.info("No local STT active (%s; %s)", whisper_detail, sapi_detail)
+                whisper = FasterWhisperSTT(config.voice.stt_model)
+                whisper_ok, whisper_detail = whisper.is_available()
+                if whisper_ok:
                     chosen_stt = whisper
+                else:
+                    sapi = WindowsSapiSTT()
+                    sapi_ok, sapi_detail = sapi.is_available()
+                    if sapi_ok:
+                        log.info(
+                            "Using Windows Speech STT fallback (onnx-asr: %s; whisper: %s)",
+                            onnx_detail,
+                            whisper_detail,
+                        )
+                        chosen_stt = sapi
+                    else:
+                        log.info(
+                            "No local STT active (%s; %s; %s)",
+                            onnx_detail,
+                            whisper_detail,
+                            sapi_detail,
+                        )
+                        chosen_stt = onnx_stt
         if tts_engine is not None:
             chosen_tts: TTSPort = tts_engine
         elif config.voice.tts_engine == "espeak-ng":

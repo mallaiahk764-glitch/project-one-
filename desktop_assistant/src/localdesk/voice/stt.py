@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+from collections.abc import Callable
 from typing import Any, Protocol
 
 import numpy as np
@@ -430,6 +432,9 @@ class WindowsSapiSTT:
                 raw_rms,
                 raw_peak,
             )
+            if conf > 0.0 and conf < 0.35:
+                log.info("SAPI STT dropped low-confidence guess (%r at %.2f)", text, conf)
+                return ""
             return text
 
     def close(self) -> None:
@@ -444,6 +449,100 @@ class WindowsSapiSTT:
                 proc.wait(timeout=2.0)
             except Exception:
                 proc.terminate()
+
+
+class OnnxAsrSTT:
+    """Offline neural STT via onnx-asr (Whisper/Parakeet ONNX; Smart App Control compatible)."""
+
+    def __init__(
+        self,
+        model_name: str = "whisper-base",
+        *,
+        quantization: str | None = "int8",
+        model_loader: Callable[[], Any] | None = None,
+    ) -> None:
+        self.model_name = model_name
+        self.quantization = quantization
+        self._model_loader = model_loader
+        self._model: Any = None
+        self._lock = threading.RLock()
+
+    @property
+    def name(self) -> str:
+        suffix = f":{self.quantization}" if self.quantization else ""
+        return f"onnx-asr:{self.model_name}{suffix}"
+
+    def is_available(self) -> tuple[bool, str]:
+        if self._model_loader is not None:
+            return True, f"onnx-asr ({self.model_name}) ready (custom loader)."
+        if importlib.util.find_spec("onnx_asr") is None:
+            return False, "onnx-asr not installed (optional extra: .[voice-onnx])"
+        if importlib.util.find_spec("onnxruntime") is None:
+            return False, "onnxruntime not installed (optional extra: .[voice-onnx])"
+        if importlib.util.find_spec("huggingface_hub") is None:
+            return False, "huggingface-hub not installed (run: python -m pip install huggingface-hub)"
+        return True, f"onnx-asr ({self.model_name}, {self.quantization or 'fp32'}) ready (offline)."
+
+    def _ensure_model(self) -> Any:
+        if self._model is not None:
+            return self._model
+        if self._model_loader is not None:
+            self._model = self._model_loader()
+            return self._model
+        import onnx_asr
+
+        if self.quantization:
+            self._model = onnx_asr.load_model(self.model_name, quantization=self.quantization)
+        else:
+            self._model = onnx_asr.load_model(self.model_name)
+        return self._model
+
+    def warmup_async(self) -> None:
+        """Preload the ONNX speech model in a daemon thread so the first command is instant."""
+
+        def _warm() -> None:
+            try:
+                ok, _detail = self.is_available()
+                if ok:
+                    with self._lock:
+                        self._ensure_model()
+                    log.info("Preloaded %s for instant local voice recognition.", self.name)
+            except Exception as exc:
+                log.warning("ONNX ASR warmup failed for %s: %s", self.name, exc)
+
+        threading.Thread(target=_warm, name="onnx-asr-warmup", daemon=True).start()
+
+    def transcribe(self, pcm_16k: np.ndarray, *, language: str = "en") -> str:
+        ok, detail = self.is_available()
+        if not ok:
+            raise RuntimeError(detail)
+        norm = normalize_pcm_for_stt(pcm_16k)
+        if norm.size == 0:
+            return ""
+        dur_s, raw_rms, raw_peak = pcm_stats(pcm_16k)
+        t0 = time.perf_counter()
+        with self._lock:
+            model = self._ensure_model()
+            try:
+                result = model.recognize(norm, sample_rate=16000, language=language)
+            except TypeError:
+                result = model.recognize(norm, sample_rate=16000)
+        ms = (time.perf_counter() - t0) * 1000.0
+        text = str(result or "").strip()
+        log.info(
+            "ONNX ASR (%s): text=%r ms=%.0f dur=%.2fs rms=%.4f peak=%.4f",
+            self.model_name,
+            text,
+            ms,
+            dur_s,
+            raw_rms,
+            raw_peak,
+        )
+        return text
+
+    def close(self) -> None:
+        with self._lock:
+            self._model = None
 
 
 class MockSTT:
