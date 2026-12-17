@@ -300,6 +300,12 @@ class Orchestrator:
             self.config = self.config.model_copy(
                 update={"app": self.config.app.model_copy(update={"preview_fps": float(saved_fps)})}
             )
+        for bool_key in ("start_in_background", "hide_to_icon_on_close"):
+            saved_flag = self.settings_repo.get(f"app.{bool_key}")
+            if isinstance(saved_flag, bool):
+                self.config = self.config.model_copy(
+                    update={"app": self.config.app.model_copy(update={bool_key: saved_flag})}
+                )
         saved_model = self.settings_repo.get("ollama.active_model")
         if isinstance(saved_model, str) and saved_model.strip():
             try:
@@ -722,6 +728,9 @@ class Orchestrator:
             if not hk:
                 raise ValueError("emergency_stop_hotkey cannot be empty")
             app_updates["emergency_stop_hotkey"] = hk
+        for bool_key in ("start_in_background", "hide_to_icon_on_close"):
+            if bool_key in updates:
+                app_updates[bool_key] = bool(updates[bool_key])
         if "active_model" in updates:
             candidate = self.config.ollama.model_dump()
             candidate["active_model"] = str(updates["active_model"]).strip()

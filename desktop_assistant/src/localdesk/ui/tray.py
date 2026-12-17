@@ -31,6 +31,7 @@ class TrayController:
         on_toggle_monitoring: Callable[[], object],
         on_emergency_stop: Callable[[], object],
         on_quit: Callable[[], object],
+        on_background_mode: Callable[[], object] | None = None,
     ) -> None:
         self._tray: QSystemTrayIcon | None = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -38,7 +39,9 @@ class TrayController:
         tray = QSystemTrayIcon(_dot_icon("#64748b"), parent)
         tray.setToolTip("LocalDesk Assistant — MONITORING OFF")
         menu = QMenu(parent)
-        menu.addAction("Show LocalDesk", on_show)
+        menu.addAction("Show Dashboard", on_show)
+        if on_background_mode is not None:
+            menu.addAction("Background Mode (Floating Icon)", on_background_mode)
         menu.addAction("Toggle Monitoring", on_toggle_monitoring)
         menu.addSeparator()
         menu.addAction("EMERGENCY STOP", on_emergency_stop)
@@ -54,6 +57,7 @@ class TrayController:
         color = {
             "MONITORING ON": "#10b981",
             "RUNNING": "#10b981",
+            "WORKING": "#06b6d4",
             "PAUSED": "#f59e0b",
             "EMERGENCY STOP": "#ef4444",
         }.get(status_label, "#64748b")

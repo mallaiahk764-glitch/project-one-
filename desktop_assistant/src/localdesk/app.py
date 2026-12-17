@@ -26,7 +26,12 @@ def _init_dpi_awareness() -> None:
         log.debug("SetProcessDpiAwarenessContext unavailable; falling back to Qt DPI policy")
 
 
-def run_app(*, platform_override: str | None = None, headless_check: bool = False) -> int:
+def run_app(
+    *,
+    platform_override: str | None = None,
+    headless_check: bool = False,
+    start_in_background: bool | None = None,
+) -> int:
     _init_dpi_awareness()
     config = load_config()
     if platform_override:
@@ -60,9 +65,16 @@ def run_app(*, platform_override: str | None = None, headless_check: bool = Fals
     qt_app.setApplicationName(config.app.name)
     qt_app.setOrganizationName("LocalDesk")
     qt_app.setStyleSheet(load_stylesheet())
+    # Keep running in background when Dashboard is hidden to the floating icon/tray.
+    qt_app.setQuitOnLastWindowClosed(False)
 
     window = MainWindow(orchestrator)
-    window.show()
+    use_bg = (
+        orchestrator.config.app.start_in_background
+        if start_in_background is None
+        else start_in_background
+    )
+    window.show_startup(background=use_bg)
 
     try:
         exit_code = qt_app.exec()

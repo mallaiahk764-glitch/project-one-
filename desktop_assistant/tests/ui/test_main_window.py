@@ -71,4 +71,32 @@ def test_main_window_monitoring_and_emergency_stop(
     assert win.skydive_bar.caption.text() == "Done."
     win.monitoring_btn.click()
     assert win._watch_border.isVisible() is False
+
+    # Background mode + always-visible floating on-screen icon
+    assert win.background_btn.text() == "Background"
+    assert win.floating_icon.status_key == "idle"
+    win.show_startup(background=True)
+    assert win.isVisible() is False
+    assert win.floating_icon.isVisible() is True
+
+    win._on_task_status({"task_id": "t1", "status": "EXECUTING", "summary": "Typing"})
+    assert win.floating_icon.status_key == "working"
+    assert win.floating_icon.isVisible() is True
+
+    win._on_task_status({"task_id": "t1", "status": "COMPLETED", "summary": "Done"})
+    assert win.floating_icon.status_key == "idle"
+
+    win.chat_panel_voice_status("Listening...", True)
+    assert win.floating_icon.status_key == "listening"
+    assert win.floating_icon.isVisible() is True
+    win.chat_panel_voice_status("Idle", False)
+    assert win.floating_icon.status_key == "idle"
+
+    win.monitoring_btn.click()
+    assert win.floating_icon.status_key == "watching"
+    win.pause_btn.click()
+    assert win.floating_icon.status_key == "paused"
+    win.stop_btn.click()
+    assert win.floating_icon.status_key == "stopped"
     win.close()
+    assert win.floating_icon.isVisible() is False

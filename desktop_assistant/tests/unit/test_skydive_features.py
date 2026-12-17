@@ -84,3 +84,24 @@ def test_cloud_provider_safety_and_secret_hygiene(orchestrator: Orchestrator) ->
     assert orchestrator.handle_esc_press() is False
     assert orchestrator.handle_esc_press() is True
     assert orchestrator.state.emergency_stop is True
+
+
+def test_background_mode_settings_and_cli_flags(orchestrator: Orchestrator) -> None:
+    from localdesk.__main__ import build_parser
+
+    assert orchestrator.config.app.start_in_background is True
+    assert orchestrator.config.app.hide_to_icon_on_close is True
+
+    orchestrator.update_settings(
+        {"start_in_background": False, "hide_to_icon_on_close": False}
+    )
+    assert orchestrator.config.app.start_in_background is False
+    assert orchestrator.config.app.hide_to_icon_on_close is False
+    assert orchestrator.settings_repo.get("app.start_in_background") is False
+    assert orchestrator.settings_repo.get("app.hide_to_icon_on_close") is False
+
+    args_bg = build_parser().parse_args(["--background"])
+    assert args_bg.background is True and args_bg.dashboard is False
+    args_dash = build_parser().parse_args(["--dashboard"])
+    assert args_dash.dashboard is True and args_dash.background is False
+

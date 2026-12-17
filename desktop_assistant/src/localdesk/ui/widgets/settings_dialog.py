@@ -57,6 +57,23 @@ class SettingsDialog(QDialog):
         form.addRow("Emergency Stop Hotkey:", self.hotkey_edit)
         layout.addLayout(form)
 
+        # Background operation & always-visible floating icon
+        bg_hdr = QLabel("Background Mode & Floating On-Screen Icon")
+        bg_hdr.setStyleSheet("font-weight: 700; margin-top: 8px;")
+        layout.addWidget(bg_hdr)
+
+        self.start_bg_chk = QCheckBox(
+            "Start in background with floating on-screen icon (keep screen clear)"
+        )
+        self.start_bg_chk.setChecked(config.app.start_in_background)
+        layout.addWidget(self.start_bg_chk)
+
+        self.hide_close_chk = QCheckBox(
+            "Hide dashboard to floating icon when clicking close (use Quit to exit)"
+        )
+        self.hide_close_chk.setChecked(config.app.hide_to_icon_on_close)
+        layout.addWidget(self.hide_close_chk)
+
         # Optional BYO Cloud Brain section (OFF by default; API key stays in RAM only!)
         cloud_hdr = QLabel("Optional Cloud Brain (Skydive-style speed — OFF by default)")
         cloud_hdr.setStyleSheet("font-weight: 700; margin-top: 8px;")
@@ -130,6 +147,8 @@ class SettingsDialog(QDialog):
             "num_ctx": int(self.num_ctx_spin.value()),
             "preview_fps": float(self.fps_spin.value()),
             "emergency_stop_hotkey": hotkey,
+            "start_in_background": bool(self.start_bg_chk.isChecked()),
+            "hide_to_icon_on_close": bool(self.hide_close_chk.isChecked()),
             "cloud_enabled": bool(self.cloud_enabled_chk.isChecked()),
             "cloud_base_url": validated_cloud_url,
             "cloud_model": cloud_model or "gpt-4o-mini",

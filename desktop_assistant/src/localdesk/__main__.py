@@ -24,12 +24,32 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Initialize orchestrator, DB, and health checks without opening the GUI, then exit.",
     )
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--background",
+        action="store_true",
+        help="Start hidden in the background with the floating on-screen icon visible.",
+    )
+    mode_group.add_argument(
+        "--dashboard",
+        action="store_true",
+        help="Open the full dashboard window on launch (floating icon stays available).",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return run_app(platform_override=args.platform, headless_check=args.headless_check)
+    bg_override: bool | None = None
+    if args.background:
+        bg_override = True
+    elif args.dashboard:
+        bg_override = False
+    return run_app(
+        platform_override=args.platform,
+        headless_check=args.headless_check,
+        start_in_background=bg_override,
+    )
 
 
 if __name__ == "__main__":

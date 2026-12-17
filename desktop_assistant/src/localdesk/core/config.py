@@ -41,6 +41,8 @@ class AppSettings(BaseModel):
     name: str = "LocalDesk Assistant"
     platform_mode: AppMode = AppMode.AUTO
     monitoring_on_startup: bool = False
+    start_in_background: bool = True
+    hide_to_icon_on_close: bool = True
     preview_fps: float = Field(default=1.0, ge=0.2, le=5.0)
     emergency_stop_hotkey: str = "Ctrl+Alt+Shift+Esc"
     log_level: str = "INFO"

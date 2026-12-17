@@ -9,6 +9,7 @@ from typing import Any
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QKeyEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -27,12 +28,27 @@ from localdesk.ui.tray import TrayController
 from localdesk.ui.widgets.approval_dialog import ApprovalDialog
 from localdesk.ui.widgets.chat_panel import ChatPanel
 from localdesk.ui.widgets.dashboard import DashboardPanel
+from localdesk.ui.widgets.floating_icon import FloatingIcon
 from localdesk.ui.widgets.history_panel import HistoryPanel
 from localdesk.ui.widgets.overlay import ScreenWatchBorder, TargetHighlightOverlay
 from localdesk.ui.widgets.screen_preview import ScreenPreviewPanel
 from localdesk.ui.widgets.settings_dialog import SettingsDialog
 from localdesk.ui.widgets.skydive_bar import SkydiveBar
 from localdesk.ui.widgets.task_panel import TaskProgressPanel
+
+_WORKING_STATUSES = frozenset(
+    {
+        "PENDING",
+        "UNDERSTANDING",
+        "OBSERVING",
+        "PLANNING",
+        "AUTHORIZING",
+        "AWAITING_APPROVAL",
+        "EXECUTING",
+        "VERIFYING",
+        "RECOVERING",
+    }
+)
 
 THEME_PATH = Path(__file__).resolve().parent / "resources" / "theme.qss"
 
@@ -87,12 +103,23 @@ class MainWindow(QMainWindow):
         self.bridge.voice_status.connect(self.chat_panel_voice_status)
         self._overlay = TargetHighlightOverlay()
         self._watch_border = ScreenWatchBorder()
+        self._quitting = False
         self.bridge.highlight_rect.connect(self._overlay.flash_rect)
         self.skydive_bar = SkydiveBar(
             on_submit_command=self._submit_command_async,
             on_toggle_voice=self._toggle_voice_async,
             on_stop=lambda: self.orchestrator.emergency_stop("capsule_stop"),
             on_open_dashboard=self._show_dashboard,
+            on_double_esc=self.orchestrator.handle_esc_press,
+        )
+        self.floating_icon = FloatingIcon(
+            on_toggle_capsule=self._toggle_capsule,
+            on_toggle_voice=self._toggle_voice_async,
+            on_toggle_monitoring=self._toggle_monitoring,
+            on_pause_or_resume=self._toggle_pause_resume,
+            on_stop=lambda: self.orchestrator.emergency_stop("floating_icon_stop"),
+            on_open_dashboard=self._show_dashboard,
+            on_quit=self.quit_app,
             on_double_esc=self.orchestrator.handle_esc_press,
         )
         lbl, is_cloud = self.orchestrator.brain_mode_label()
@@ -155,6 +182,11 @@ class MainWindow(QMainWindow):
         self.capsule_btn.clicked.connect(self._toggle_capsule)
         hbar.addWidget(self.capsule_btn)
 
+        self.background_btn = QPushButton("Background")
+        self.background_btn.setToolTip("Hide dashboard and keep floating icon on screen")
+        self.background_btn.clicked.connect(self.enter_background_mode)
+        hbar.addWidget(self.background_btn)
+
         self.stop_btn = QPushButton("EMERGENCY STOP")
         self.stop_btn.setObjectName("stopBtn")
         hk = orchestrator.config.app.emergency_stop_hotkey
@@ -198,10 +230,11 @@ class MainWindow(QMainWindow):
 
         self.tray = TrayController(
             self,
-            on_show=self.showNormal,
+            on_show=self._show_dashboard,
             on_toggle_monitoring=self._toggle_monitoring,
             on_emergency_stop=lambda: self.orchestrator.emergency_stop("tray_menu"),
-            on_quit=self.close,
+            on_quit=self.quit_app,
+            on_background_mode=self.enter_background_mode,
         )
 
         # Seed UI from live backend state + surface interrupted tasks safely (no auto-resume!)
@@ -214,6 +247,33 @@ class MainWindow(QMainWindow):
     def _toggle_monitoring(self) -> None:
         self.orchestrator.set_monitoring(not self.orchestrator.state.monitoring_enabled)
         self.history.reload()
+
+    def _toggle_pause_resume(self) -> None:
+        if self.orchestrator.state.paused:
+            self._on_resume()
+        elif self.orchestrator.state.monitoring_enabled:
+            self._on_pause()
+
+    def show_startup(self, *, background: bool) -> None:
+        """Show either background floating-icon mode or dashboard + floating icon."""
+        self.floating_icon.ensure_visible_on_screen()
+        if background:
+            self.hide()
+        else:
+            self._show_dashboard()
+
+    def enter_background_mode(self) -> None:
+        """Hide the full dashboard so the screen stays clear while the floating icon remains."""
+        self.floating_icon.ensure_visible_on_screen()
+        self.hide()
+
+    def quit_app(self) -> None:
+        """Explicitly exit LocalDesk (distinct from hiding dashboard to floating icon)."""
+        self._quitting = True
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def _on_pause(self) -> None:
         self.orchestrator.pause()
@@ -273,10 +333,16 @@ class MainWindow(QMainWindow):
             self.skydive_bar.position_top_center()
             self.skydive_bar.show()
             self.skydive_bar.raise_()
+        if not self._quitting:
+            self.floating_icon.ensure_visible_on_screen()
 
     def chat_panel_voice_status(self, message: str, recording: bool) -> None:
         if hasattr(self, "chat_panel"):
             self.chat_panel.set_voice_status(message, recording)
+        if hasattr(self, "floating_icon"):
+            self.floating_icon.set_listening(recording, message)
+            if recording and not self._quitting:
+                self.floating_icon.ensure_visible_on_screen()
         if hasattr(self, "skydive_bar"):
             self.skydive_bar.set_voice_state(message, recording)
             if recording:
@@ -312,6 +378,14 @@ class MainWindow(QMainWindow):
 
     def _on_task_status(self, payload: dict[str, Any]) -> None:
         self.tasks_panel.update_status(payload)
+        status = str(payload.get("status", "")).upper()
+        is_working = status in _WORKING_STATUSES
+        self.floating_icon.set_working(is_working, status)
+        if is_working and not self._quitting:
+            self.floating_icon.ensure_visible_on_screen()
+            self.tray.update_status("WORKING")
+        else:
+            self.tray.update_status(self.status_badge.text())
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(
@@ -371,6 +445,11 @@ class MainWindow(QMainWindow):
         self.skydive_bar.set_state(
             monitoring_on=monitoring_on, paused=paused, stopped=stopped
         )
+        self.floating_icon.set_state(
+            monitoring_on=monitoring_on, paused=paused, stopped=stopped
+        )
+        if (monitoring_on or paused or stopped) and not self._quitting:
+            self.floating_icon.ensure_visible_on_screen()
         self.tray.update_status(label)
 
     def _apply_health(self, health: dict[str, Any]) -> None:
@@ -384,10 +463,20 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        # Closing dashboard window via user '×'/Alt+F4 keeps LocalDesk alive on the floating icon.
+        if (
+            not self._quitting
+            and event.spontaneous()
+            and self.orchestrator.config.app.hide_to_icon_on_close
+        ):
+            event.ignore()
+            self.enter_background_mode()
+            return
         self._preview_timer.stop()
         self._overlay.close()
         self._watch_border.close()
         self.skydive_bar.close()
+        self.floating_icon.close()
         self.orchestrator.mic_recorder.abort()
         self.orchestrator.set_approval_callback(None)
         self.bridge.close()

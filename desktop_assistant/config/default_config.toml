@@ -4,6 +4,8 @@
 name = "LocalDesk Assistant"
 platform_mode = "auto"          # "auto" | "windows" | "mock"
 monitoring_on_startup = false   # Safety default: monitoring always starts OFF
+start_in_background = true      # Launch to floating icon so full screen stays visible
+hide_to_icon_on_close = true    # Closing dashboard hides to floating icon; use Quit to exit
 preview_fps = 1.0               # Range: 0.2 to 5.0
 emergency_stop_hotkey = "Ctrl+Alt+Shift+Esc"
 log_level = "INFO"
