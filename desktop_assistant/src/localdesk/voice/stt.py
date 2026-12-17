@@ -480,7 +480,10 @@ class OnnxAsrSTT:
         if importlib.util.find_spec("onnxruntime") is None:
             return False, "onnxruntime not installed (optional extra: .[voice-onnx])"
         if importlib.util.find_spec("huggingface_hub") is None:
-            return False, "huggingface-hub not installed (run: python -m pip install huggingface-hub)"
+            return (
+                False,
+                "huggingface-hub not installed (run: python -m pip install huggingface-hub)",
+            )
         return True, f"onnx-asr ({self.model_name}, {self.quantization or 'fp32'}) ready (offline)."
 
     def _ensure_model(self) -> Any:
