@@ -460,20 +460,22 @@ class Orchestrator:
             return
 
         def _speak() -> None:
-            try:
-                ok, _detail = self.voice.tts.is_available()
-                if ok:
-                    self.voice.speak(text)
-                    return
-                fb_ok, _fb_detail = self._fallback_tts.is_available()
-                if fb_ok:
-                    self._fallback_tts.speak(text)
-                    return
-                sapi_ok, _sapi_detail = self._sapi_tts.is_available()
-                if sapi_ok:
-                    self._sapi_tts.speak(text)
-            except Exception as exc:
-                log.warning("TTS reply skipped: %s", exc)
+            # Try each TTS backend independently so a blocked DLL falls through to SAPI!
+            for label, check_fn, speak_fn in (
+                (self.voice.tts.name, self.voice.tts.is_available, self.voice.speak),
+                (
+                    self._fallback_tts.name,
+                    self._fallback_tts.is_available,
+                    self._fallback_tts.speak,
+                ),
+                (self._sapi_tts.name, self._sapi_tts.is_available, self._sapi_tts.speak),
+            ):
+                try:
+                    ok, _detail = check_fn()
+                    if ok and speak_fn(text):
+                        return
+                except Exception as exc:
+                    log.warning("TTS backend %s failed; trying next fallback: %s", label, exc)
 
         threading.Thread(target=_speak, name="tts-worker", daemon=True).start()
 
