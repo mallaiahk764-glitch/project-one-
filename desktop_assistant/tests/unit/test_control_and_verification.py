@@ -178,3 +178,47 @@ def test_system_controls_policy_discovery_and_ptt_hotkey(tmp_path: object) -> No
     chrome = try_fast_path_plan("open chrome")
     assert chrome is not None and chrome[0].params["app_id"] == "chrome"
     assert policy.evaluate(chrome[0]).tier == PermissionTier.ASK
+
+
+def test_expanded_instant_voice_fast_paths() -> None:
+    from localdesk.security.policy import PermissionPolicy
+    from localdesk.tasks.fast_paths import try_fast_path_plan
+
+    policy = PermissionPolicy.load_default()
+    scroll = try_fast_path_plan("Hey, scroll down.")
+    assert scroll is not None and scroll[0].action_type == "scroll"
+    assert scroll[0].params["delta"] < 0
+    assert policy.evaluate(scroll[0]).tier == PermissionTier.AUTO
+
+    for phrase, expected_keys in (
+        ("please new tab!", ["ctrl", "t"]),
+        ("close tab", ["ctrl", "w"]),
+        ("next tab", ["ctrl", "tab"]),
+        ("refresh", ["f5"]),
+        ("go back", ["alt", "left"]),
+        ("copy", ["ctrl", "c"]),
+        ("paste", ["ctrl", "v"]),
+        ("undo", ["ctrl", "z"]),
+        ("save file", ["ctrl", "s"]),
+        ("show desktop", ["win", "d"]),
+    ):
+        plan = try_fast_path_plan(phrase)
+        assert plan is not None, f"missing fast-path for {phrase!r}"
+        assert plan[0].action_type == "hotkey"
+        assert plan[0].params["keys"] == expected_keys
+        assert policy.evaluate(plan[0]).tier == PermissionTier.AUTO
+
+    yt = try_fast_path_plan("Ok open youtube.")
+    assert yt is not None and yt[0].action_type == "open_url"
+    assert yt[0].params["url"].startswith("https://")
+    assert policy.evaluate(yt[0]).tier == PermissionTier.AUTO
+
+    typed = try_fast_path_plan("please type hello world")
+    assert typed is not None and typed[0].action_type == "type_text"
+    assert typed[0].params["text"] == "hello world"
+    assert policy.evaluate(typed[0]).tier == PermissionTier.AUTO
+
+    np_plan = try_fast_path_plan("Open the notepad.")
+    assert np_plan is not None and np_plan[0].action_type == "open_app"
+    assert np_plan[0].params["app_id"] == "notepad"
+

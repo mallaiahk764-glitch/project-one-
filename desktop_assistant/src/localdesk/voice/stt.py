@@ -19,27 +19,37 @@ _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 _COMMAND_PHRASES: tuple[str, ...] = (
     "stop",
+    "hey stop",
+    "please stop",
     "emergency stop",
     "cancel task",
     "pause",
     "resume",
     "open notepad",
+    "open the notepad",
     "open notepad and type hello",
     "open photos",
     "open settings",
     "open calculator",
     "open paint",
     "open explorer",
+    "open file explorer",
     "open camera",
     "open clock",
     "open snipping tool",
     "open chrome",
+    "open browser",
     "open edge",
     "open vs code",
     "open word",
     "open excel",
     "open powerpoint",
+    "open youtube",
+    "open gmail",
+    "open google",
+    "open github",
     "what is on my screen",
+    "describe my screen",
     "volume up",
     "volume down",
     "mute",
@@ -47,6 +57,31 @@ _COMMAND_PHRASES: tuple[str, ...] = (
     "play pause",
     "next track",
     "previous track",
+    "scroll down",
+    "scroll up",
+    "page down",
+    "page up",
+    "new tab",
+    "close tab",
+    "next tab",
+    "previous tab",
+    "refresh",
+    "reload",
+    "go back",
+    "go forward",
+    "zoom in",
+    "zoom out",
+    "copy",
+    "paste",
+    "cut",
+    "undo",
+    "redo",
+    "select all",
+    "save",
+    "press enter",
+    "press escape",
+    "show desktop",
+    "switch window",
     "snap window left",
     "snap window right",
     "maximize window",
@@ -80,14 +115,19 @@ _WIN_SAPI_WORKER_SCRIPT = (
     "  $gb = New-Object System.Speech.Recognition.GrammarBuilder($phrases); "
     "  $gb.Culture = $pick.Culture; "
     "  $cg = New-Object System.Speech.Recognition.Grammar($gb); "
-    "  $cg.Weight = 1.0; $cg.Priority = 10; "
+    "  $cg.Weight = 0.85; $cg.Priority = 5; "
     "  $rec.LoadGrammar($cg); "
     "} catch { }; "
     "$dg = New-Object System.Speech.Recognition.DictationGrammar; "
-    "$dg.Weight = 0.6; "
+    "$dg.Weight = 0.55; "
     "$rec.LoadGrammar($dg); "
-    "$rec.InitialSilenceTimeout = [TimeSpan]::FromSeconds(4); "
-    "$rec.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450); "
+    "try { $rec.UpdateRecognizerSetting('CFGConfidenceRejectionThreshold', 20) } catch { }; "
+    "$rec.InitialSilenceTimeout = [TimeSpan]::FromMilliseconds(1500); "
+    "$rec.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(400); "
+    "$rec.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(500); "
+    "$rec.BabbleTimeout = [TimeSpan]::FromSeconds(8); "
+    "$script:rejectedCount = 0; "
+    "$rec.add_SpeechRecognitionRejected({ $script:rejectedCount++ }); "
     "$fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo("
     "16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, "
     "[System.Speech.AudioFormat.AudioChannel]::Mono); "
@@ -105,7 +145,8 @@ _WIN_SAPI_WORKER_SCRIPT = (
     "  $hdr = [System.Text.Encoding]::ASCII.GetString($lineBuf.ToArray()).Trim(); "
     "  if ($hdr -eq 'QUIT') { $rec.Dispose(); exit 0 }; "
     "  $n = 0; if (-not [int]::TryParse($hdr, [ref]$n) -or $n -lt 0) { "
-    "    [Console]::Out.WriteLine('{\"text\":\"\"}'); [Console]::Out.Flush(); continue "
+    "    [Console]::Out.WriteLine('{\"text\":\"\",\"confidence\":0,\"rejected\":0}'); "
+    "    [Console]::Out.Flush(); continue "
     "  }; "
     "  $buf = New-Object byte[] $n; $off = 0; "
     "  while ($off -lt $n) { "
@@ -114,18 +155,33 @@ _WIN_SAPI_WORKER_SCRIPT = (
     "    $off += $got; "
     "  }; "
     "  if ($off -lt 320) { "
-    "    [Console]::Out.WriteLine('{\"text\":\"\"}'); [Console]::Out.Flush(); continue "
+    "    [Console]::Out.WriteLine('{\"text\":\"\",\"confidence\":0,\"rejected\":0}'); "
+    "    [Console]::Out.Flush(); continue "
     "  }; "
+    "  $script:rejectedCount = 0; "
     "  $ms = New-Object System.IO.MemoryStream($buf, 0, $off, $false); "
-    "  $rec.SetInputToAudioStream($ms, $fmt); "
-    "  $parts = @(); "
-    "  for ($i = 0; $i -lt 20 -and $ms.Position -lt $ms.Length; $i++) { "
-    "    $res = $rec.Recognize(); "
-    "    if ($null -eq $res) { break }; "
-    "    if ($res.Text) { $parts += $res.Text }; "
+    "  $parts = @(); $bestConf = 0.0; "
+    "  try { "
+    "    $rec.SetInputToAudioStream($ms, $fmt); "
+    "    for ($i = 0; $i -lt 12 -and $ms.Position -lt $ms.Length; $i++) { "
+    "      $prevPos = $ms.Position; "
+    "      $res = $rec.Recognize(); "
+    "      if ($null -eq $res) { break }; "
+    "      if ($res.Text) { "
+    "        $parts += $res.Text; "
+    "        if ($res.Confidence -gt $bestConf) { $bestConf = [double]$res.Confidence }; "
+    "      }; "
+    "      if ($ms.Position -le $prevPos) { break }; "
+    "    }; "
+    "  } catch { } finally { "
+    "    try { $rec.SetInputToNull() } catch { }; "
+    "    $ms.Dispose(); "
     "  }; "
-    "  $ms.Dispose(); "
-    "  $obj = [pscustomobject]@{ text = (($parts -join ' ').Trim()) }; "
+    "  $obj = [pscustomobject]@{ "
+    "    text = (($parts -join ' ').Trim()); "
+    "    confidence = [math]::Round($bestConf, 3); "
+    "    rejected = [int]$script:rejectedCount "
+    "  }; "
     "  [Console]::Out.WriteLine(($obj | ConvertTo-Json -Compress)); "
     "  [Console]::Out.Flush(); "
     "}"
@@ -146,6 +202,49 @@ def pcm_float32_to_int16_bytes(pcm_16k: np.ndarray) -> bytes:
         return b""
     clipped = np.clip(arr, -1.0, 1.0)
     return (clipped * 32767.0).astype("<i2").tobytes()
+
+
+def pcm_stats(pcm_16k: np.ndarray, *, sample_rate: int = 16000) -> tuple[float, float, float]:
+    """Return (duration_s, rms, peak) for a mono float32 waveform."""
+    arr = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return 0.0, 0.0, 0.0
+    duration_s = float(arr.size) / float(max(1, sample_rate))
+    rms = float(np.sqrt(np.mean(arr * arr)))
+    peak = float(np.max(np.abs(arr)))
+    return duration_s, rms, peak
+
+
+def normalize_pcm_for_stt(
+    pcm_16k: np.ndarray,
+    *,
+    target_peak: float = 0.75,
+    min_peak: float = 0.004,
+    max_gain: float = 25.0,
+) -> np.ndarray:
+    """Center DC offset and apply capped auto-gain for quiet Windows laptop microphones."""
+    arr = np.asarray(pcm_16k, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return arr
+    centered = arr - float(np.mean(arr))
+    peak = float(np.max(np.abs(centered)))
+    if peak < min_peak:
+        return np.clip(centered, -1.0, 1.0)
+    gain = min(max_gain, target_peak / peak)
+    if gain <= 1.05:
+        return np.clip(centered, -1.0, 1.0)
+    return np.clip(centered * gain, -1.0, 1.0)
+
+
+def prepare_pcm_for_sapi(pcm_16k: np.ndarray, *, tail_silence_ms: int = 500) -> bytes:
+    """Auto-gain normalize PCM and append trailing silence so SAPI flushes the final word."""
+    norm = normalize_pcm_for_stt(pcm_16k)
+    if norm.size == 0:
+        return b""
+    pad_samples = max(0, int(16 * tail_silence_ms))
+    if pad_samples > 0:
+        norm = np.concatenate([norm, np.zeros(pad_samples, dtype=np.float32)])
+    return pcm_float32_to_int16_bytes(norm)
 
 
 def check_pyav_compat() -> tuple[bool, str]:
@@ -279,14 +378,31 @@ class WindowsSapiSTT:
         self._proc = proc
         return proc
 
+    def warmup_async(self) -> None:
+        """Pre-start the PowerShell System.Speech worker in the background to cut cold latency."""
+        if self._platform != "win32":
+            return
+
+        def _warm() -> None:
+            try:
+                ok, _detail = self.is_available()
+                if ok:
+                    with self._lock:
+                        self._ensure_worker()
+            except Exception as exc:
+                log.debug("WindowsSapiSTT warmup skipped: %s", exc)
+
+        threading.Thread(target=_warm, name="sapi-stt-warmup", daemon=True).start()
+
     def transcribe(self, pcm_16k: np.ndarray, *, language: str = "en") -> str:
         del language
         ok, detail = self.is_available()
         if not ok:
             raise RuntimeError(detail)
-        raw_bytes = pcm_float32_to_int16_bytes(pcm_16k)
+        raw_bytes = prepare_pcm_for_sapi(pcm_16k)
         if not raw_bytes:
             return ""
+        dur_s, raw_rms, raw_peak = pcm_stats(pcm_16k)
         with self._lock:
             proc = self._ensure_worker()
             assert proc.stdin is not None and proc.stdout is not None
@@ -302,7 +418,19 @@ class WindowsSapiSTT:
                 self.close()
                 raise RuntimeError("Windows Speech worker exited unexpectedly.")
             parsed = json.loads(line)
-            return str(parsed.get("text", "")).strip()
+            text = str(parsed.get("text", "")).strip()
+            conf = float(parsed.get("confidence", 0.0) or 0.0)
+            rejected = int(parsed.get("rejected", 0) or 0)
+            log.info(
+                "SAPI STT: text=%r conf=%.2f rejected=%d dur=%.2fs rms=%.4f peak=%.4f",
+                text,
+                conf,
+                rejected,
+                dur_s,
+                raw_rms,
+                raw_peak,
+            )
+            return text
 
     def close(self) -> None:
         with self._lock:

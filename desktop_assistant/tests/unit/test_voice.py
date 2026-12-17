@@ -182,3 +182,31 @@ def test_windows_sapi_pcm_conversion_and_platform_guard() -> None:
     ok_tts, msg_tts = tts_linux.is_available()
     assert ok_tts is False and "Windows" in msg_tts
     assert tts_linux.speak("hello") is False
+
+
+def test_audio_normalization_and_filler_voice_commands() -> None:
+    from localdesk.voice.stt import normalize_pcm_for_stt, pcm_stats, prepare_pcm_for_sapi
+
+    quiet = np.full(1600, 0.05, dtype=np.float32)
+    quiet[::2] = -0.05
+    dur_s, rms, peak = pcm_stats(quiet)
+    assert abs(dur_s - 0.1) < 1e-4 and abs(peak - 0.05) < 1e-4 and rms > 0.04
+
+    boosted = normalize_pcm_for_stt(quiet)
+    assert float(np.max(np.abs(boosted))) > 0.70
+
+    # Pure floor noise stays quiet (not amplified into clipping)
+    tiny = np.full(1600, 0.001, dtype=np.float32)
+    tiny[::2] = -0.001
+    assert float(np.max(np.abs(normalize_pcm_for_stt(tiny)))) < 0.01
+
+    # Trailing 500 ms silence appended for SAPI final-word flush
+    sapi_bytes = prepare_pcm_for_sapi(quiet, tail_silence_ms=500)
+    assert len(sapi_bytes) == (1600 + 8000) * 2
+
+    # Polite/wake fillers & punctuation handled cleanly while keeping negative guard
+    assert match_voice_command("Hey, please stop.") == VoiceControlCommand.STOP
+    assert match_voice_command("Stop listening!") == VoiceControlCommand.STOP
+    assert match_voice_command("Ok resume please") == VoiceControlCommand.RESUME
+    assert match_voice_command("Hey don't stop") == VoiceControlCommand.NONE
+

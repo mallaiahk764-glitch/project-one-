@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -50,7 +51,7 @@ from localdesk.vision.vlm import encode_frame_for_vlm, format_untrusted_observat
 from localdesk.voice.audio_io import MicrophoneRecorder, sounddevice_status
 from localdesk.voice.commands import VoiceControlCommand
 from localdesk.voice.controller import VoiceController
-from localdesk.voice.stt import FasterWhisperSTT, STTPort, WindowsSapiSTT
+from localdesk.voice.stt import FasterWhisperSTT, STTPort, WindowsSapiSTT, pcm_stats
 from localdesk.voice.tts import EspeakNGFallbackTTS, KokoroTTS, TTSPort, WindowsSapiTTS
 from localdesk.voice.vad import EnergyVAD
 
@@ -222,7 +223,7 @@ class Orchestrator:
         self.voice = VoiceController(
             chosen_stt,
             chosen_tts,
-            vad=EnergyVAD(threshold_rms=0.005),
+            vad=EnergyVAD(threshold_rms=0.0025, min_ratio=0.02),
             on_stop=self.emergency_stop,
             on_pause=self.pause,
             on_resume=self.resume,
@@ -349,6 +350,9 @@ class Orchestrator:
             },
         )
         self._started = True
+        warmup_stt = getattr(self.voice.stt, "warmup_async", None)
+        if callable(warmup_stt):
+            warmup_stt()
         health = self.refresh_health()
         log.info(
             "LocalDesk started (adapter=%s, monitoring=%s)",
@@ -522,14 +526,35 @@ class Orchestrator:
             message="Transcribing locally (in-memory only)...",
             recording=False,
         )
+        dur_s, raw_rms, raw_peak = pcm_stats(pcm)
+        t_stt = time.perf_counter()
         try:
             transcript, cmd = self.voice.handle_audio_buffer(pcm, language="en")
         except Exception as exc:
             msg = f"Voice transcription failed: {exc}"
             self.event_bus.publish("voice.status", message=msg, recording=False)
             return "", VoiceControlCommand.NONE
+        stt_ms = (time.perf_counter() - t_stt) * 1000.0
+        log.info(
+            "Voice turn: stt=%.0fms dur=%.2fs rms=%.4f peak=%.4f transcript=%r cmd=%s",
+            stt_ms,
+            dur_s,
+            raw_rms,
+            raw_peak,
+            transcript,
+            cmd.value,
+        )
         if not transcript:
-            msg = "No speech detected (VAD). Try speaking closer to the microphone."
+            if not self.voice.vad.has_speech(pcm):
+                msg = (
+                    f"Mic too quiet (peak={raw_peak:.3f}, dur={dur_s:.1f}s). "
+                    "Raise Windows mic volume or speak closer."
+                )
+            else:
+                msg = (
+                    f"Heard audio (peak={raw_peak:.3f}, dur={dur_s:.1f}s), "
+                    "but couldn't recognize words. Try 'open notepad', 'scroll down', or 'stop'."
+                )
             self.event_bus.publish("voice.status", message=msg, recording=False)
             return "", VoiceControlCommand.NONE
         self.event_bus.publish("chat.reply", role="user", content=f"[VOICE] {transcript}")
@@ -540,7 +565,7 @@ class Orchestrator:
             return transcript, cmd
         self.event_bus.publish(
             "voice.status",
-            message=f"Heard: {transcript}",
+            message=f"Heard ({stt_ms:.0f} ms): {transcript}",
             recording=False,
         )
         self.submit_command(transcript)
@@ -584,8 +609,8 @@ class Orchestrator:
         rich_uia = sum(1 for el in bundle.observation.ui_elements if el.name or el.value)
         use_vision = wants_vision or rich_uia < 3
         if use_vision and not bundle.observation.ocr_lines:
-            bundle = self.observer.observe(run_ocr=True)
-        obs_text = format_untrusted_observation(bundle.observation)
+            bundle = self.observer.ocr_existing_bundle(bundle)
+        obs_text = format_untrusted_observation(bundle.observation, max_elements=20)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": QA_SYSTEM_PROMPT},
             {"role": "user", "content": f"Question: {question}\n\n{obs_text}"},
@@ -606,7 +631,7 @@ class Orchestrator:
                         else None
                     ),
                     images_b64=cloud_imgs,
-                    max_tokens=512,
+                    max_tokens=320,
                     stop_check=self.stop_controller.check,
                 )
                 if cloud_reply.strip():
@@ -615,7 +640,12 @@ class Orchestrator:
                 log.warning("Optional cloud brain failed; falling back to local Ollama: %s", exc)
         try:
             model = self.router.select(needs_vision=use_vision)
-            images = [encode_frame_for_vlm(bundle.frame)] if use_vision else None
+            # 512 px cuts local CPU vision tokens by ~2.25x vs 768 px for snappier answers
+            images = (
+                [encode_frame_for_vlm(bundle.frame, max_edge=512, jpeg_quality=72)]
+                if use_vision
+                else None
+            )
             if stream_id is not None and type(self.ollama) is OllamaClient:
                 reply = self.ollama.chat_stream(
                     model,
@@ -624,7 +654,7 @@ class Orchestrator:
                         "chat.stream_chunk", stream_id=stream_id, delta=delta
                     ),
                     images_b64=images,
-                    num_predict=512,
+                    num_predict=220,
                     think=False,
                     stop_check=self.stop_controller.check,
                 )
@@ -633,7 +663,7 @@ class Orchestrator:
                     model,
                     messages,
                     images_b64=images,
-                    num_predict=512,
+                    num_predict=220,
                     think=False,
                     stop_check=self.stop_controller.check,
                 )

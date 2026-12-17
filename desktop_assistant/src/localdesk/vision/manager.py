@@ -100,3 +100,24 @@ class ObservationManager:
             frame=safe_frame,
             pixel_delta_from_prev=delta,
         )
+
+    def ocr_existing_bundle(
+        self, bundle: ObservationBundle, *, allow_blocked: bool = True
+    ) -> ObservationBundle:
+        """Attach OCR lines to an already-captured bundle without re-capturing or re-walking UIA."""
+        obs = bundle.observation
+        if obs.ocr_lines:
+            return bundle
+        if not (allow_blocked or not obs.redacted):
+            return bundle
+        if obs.redacted and not obs.ui_elements:
+            return bundle
+        ocr_lines = self._redactor.redact_ocr_lines(self._ocr.extract(bundle.frame))
+        updated_obs = obs.model_copy(update={"ocr_lines": ocr_lines})
+        with self._lock:
+            self._last_obs = updated_obs
+        return ObservationBundle(
+            observation=updated_obs,
+            frame=bundle.frame,
+            pixel_delta_from_prev=bundle.pixel_delta_from_prev,
+        )

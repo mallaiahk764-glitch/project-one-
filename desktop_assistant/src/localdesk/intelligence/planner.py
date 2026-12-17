@@ -69,7 +69,7 @@ class TaskPlanner:
 
         needs_vision = image_b64 is not None
         model = self._router.select(needs_vision=needs_vision)
-        obs_block = format_untrusted_observation(observation)
+        obs_block = format_untrusted_observation(observation, max_elements=18)
         user_msg = f"User goal: {goal}\n\n{obs_block}"
         if context_summary:
             user_msg = f"Prior context:\n{context_summary}\n\n{user_msg}"
@@ -79,7 +79,13 @@ class TaskPlanner:
             {"role": "user", "content": user_msg},
         ]
         images = [image_b64] if image_b64 else None
-        raw = self._client.chat(model, messages, images_b64=images, json_mode=True)
+        raw = self._client.chat(
+            model,
+            messages,
+            images_b64=images,
+            json_mode=True,
+            num_predict=256,
+        )
 
         last_err: Exception | None = None
         for attempt in range(self._max_repair_attempts + 1):
@@ -95,6 +101,11 @@ class TaskPlanner:
                 log.warning("Planner JSON invalid (attempt %d); requesting repair", attempt + 1)
                 messages.append({"role": "assistant", "content": raw})
                 messages.append({"role": "user", "content": JSON_REPAIR_PROMPT})
-                raw = self._client.chat(model, messages, json_mode=True)
+                raw = self._client.chat(
+                    model,
+                    messages,
+                    json_mode=True,
+                    num_predict=256,
+                )
 
         raise ValueError(f"Ollama returned invalid task plan JSON after repair: {last_err}")
