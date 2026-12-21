@@ -1,0 +1,5 @@
+matplotlib
+python-pptx
+trimesh
+scipy
+Pillow
